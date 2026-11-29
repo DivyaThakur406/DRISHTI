@@ -6,3 +6,4 @@ drishti.db
 .env
 .venv/
 venv/
+backup_pre_upgrade/

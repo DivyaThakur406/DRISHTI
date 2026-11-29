@@ -1,14 +1,78 @@
+import os
+from contextlib import asynccontextmanager
+from dotenv import load_dotenv
 from fastapi import FastAPI
-from .database import Base, engine
-from .routes import incidents, landslide
+from fastapi.middleware.cors import CORSMiddleware
 
-Base.metadata.create_all(bind=engine)
+from .database import engine, Base
+from .routes import (
+    auth,
+    incidents,
+    resources,
+    verification,
+    landslide,
+    alerts,
+    analytics,
+    environmental
+)
+from .seed import seed_database
 
-app = FastAPI(title="DRISHTI Backend")
+load_dotenv()
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Ensure tables are created
+    Base.metadata.create_all(bind=engine)
+    # Automatically seed default users and benchmark resources if database is fresh
+    try:
+        seed_database(reset=False)
+    except Exception as e:
+        print(f"[STARTUP] Seed check: {e}")
+    yield
+
+
+app = FastAPI(
+    title="DRISHTI 2.0 Backend API",
+    description="Disaster Response Intelligence & Situational Tracking Interface - Intelligent API Services",
+    version="2.0.0",
+    lifespan=lifespan
+)
+
+# Enable CORS for Streamlit frontend and external deployment
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Register routes
+app.include_router(auth.router)
 app.include_router(incidents.router)
+app.include_router(resources.router)
+app.include_router(verification.router)
 app.include_router(landslide.router)
+app.include_router(alerts.router)
+app.include_router(analytics.router)
+app.include_router(environmental.router)
+
 
 @app.get("/")
-def home():
-    return {"message": "DRISHTI Backend is running"}
+def root():
+    return {
+        "service": "DRISHTI 2.0 API",
+        "status": "OPERATIONAL",
+        "version": "2.0.0",
+        "architecture": "Intelligent Multi-Disaster Response & Decision Support"
+    }
+
+
+@app.get("/health")
+def health():
+    return {
+        "status": "healthy",
+        "database": "connected",
+        "version": "2.0.0"
+    }

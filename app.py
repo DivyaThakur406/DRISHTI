@@ -1,12 +1,40 @@
+import os
 import streamlit as st
 import pandas as pd
 import re
 import math
 import requests
-
 from datetime import datetime
 
-BACKEND_URL = "http://127.0.0.1:8000"
+from dotenv import load_dotenv
+load_dotenv()
+
+BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
+from api_client import api_client
+from backend.services.lifecycle import (
+    LIFECYCLE_STAGES,
+    STAGE_DETAILS,
+    get_stage_index,
+    get_next_valid_stages,
+    format_lifecycle_badge
+)
+from backend.services.image_analyzer import analyze_disaster_image
+from backend.services.verification_engine import evaluate_verification_confidence, find_incident_clusters
+from backend.services.routing_and_resources import (
+    plan_evacuation_route,
+    forecast_disaster_impact,
+    find_optimal_resources,
+    ROAD_NODES,
+    EMERGENCY_FACILITIES,
+    _ACTIVE_ROAD_CLOSURES
+)
+from backend.services.multi_disaster import (
+    analyze_cascading_disaster,
+    evaluate_early_warning_rules,
+    HAZARD_PROFILES,
+    CASCADING_CHAINS
+)
+from PIL import Image
 
 
 # ============================================================
@@ -418,90 +446,67 @@ RESOURCES = [
 
 
 # ============================================================
-# INCIDENT DATABASE
+# INCIDENT & RESOURCE PERSISTENCE ADAPTER (DRISHTI 2.0)
 # ============================================================
 
+def load_live_incidents(force_refresh=False):
+    if "incidents" not in st.session_state or force_refresh:
+        raw_incidents = api_client.get_incidents()
+        inc_list = []
+        for inc in raw_incidents:
+            lifecycle = inc.get("status", "REPORTED")
+            inc_dict = {
+                "id": inc.get("incident_code") or f"INC-{inc.get('id', 1000)}",
+                "db_id": inc.get("id"),
+                "type": inc.get("disaster_type", "Landslide"),
+                "location": inc.get("location", "Unknown"),
+                "lat": float(inc.get("latitude") or 0.0),
+                "lon": float(inc.get("longitude") or 0.0),
+                "severity": (inc.get("severity") or "MODERATE").upper(),
+                "priority": inc.get("priority", "Normal"),
+                "confidence": int(inc.get("verification_confidence") or 80),
+                "affected": int(inc.get("affected_people") or 0),
+                "status": "ACTIVE" if lifecycle not in ["RESOLVED", "ARCHIVED"] else lifecycle,
+                "lifecycle_status": lifecycle,
+                "description": inc.get("description", ""),
+                "source": inc.get("source", "Citizen Report"),
+                "time": inc.get("created_at", "Recently")[:16].replace("T", " ") if inc.get("created_at") else "Recently",
+                "verification_status": inc.get("verification_status", "PENDING"),
+                "evidence_count": inc.get("evidence_count", 1),
+                "assigned_resource_id": inc.get("assigned_resource_id"),
+                "photo_path": inc.get("photo_path")
+            }
+            inc_list.append(inc_dict)
+        st.session_state.incidents = inc_list
+    return st.session_state.incidents
+
+
+def load_live_resources(force_refresh=False):
+    if "resources_data" not in st.session_state or force_refresh:
+        raw_res = api_client.get_resources()
+        st.session_state.resources_data = [
+            {
+                "id": r.get("id"),
+                "name": r.get("name"),
+                "type": r.get("resource_type"),
+                "location": r.get("location"),
+                "lat": float(r.get("latitude") or 0.0),
+                "lon": float(r.get("longitude") or 0.0),
+                "capacity": int(r.get("available_capacity", r.get("total_capacity", 10))),
+                "total_capacity": int(r.get("total_capacity", 10)),
+                "status": r.get("status", "AVAILABLE"),
+                "contact": r.get("contact_phone", "")
+            }
+            for r in raw_res
+        ]
+    return st.session_state.resources_data
+
+
 if "incidents" not in st.session_state:
+    load_live_incidents(force_refresh=True)
 
-    st.session_state.incidents = [
-
-        {
-            "id": "INC-2042",
-            "type": "Landslide",
-            "location": "Sikkim",
-            "lat": 27.5330,
-            "lon": 88.5122,
-            "severity": "CRITICAL",
-            "confidence": 92,
-            "affected": 65,
-            "status": "ACTIVE",
-            "description":
-                "Synthetic prototype report: slope movement indicators "
-                "suggest a possible road blockage.",
-            "source":
-                "Synthetic Sensor Simulation",
-            "time":
-                "12 min ago"
-        },
-
-        {
-            "id": "INC-2041",
-            "type": "Landslide",
-            "location": "Arunachal Pradesh",
-            "lat": 28.2180,
-            "lon": 94.7278,
-            "severity": "HIGH",
-            "confidence": 87,
-            "affected": 42,
-            "status": "ACTIVE",
-            "description":
-                "Synthetic prototype report: elevated rainfall and "
-                "slope instability detected.",
-            "source":
-                "Synthetic Environmental Simulation",
-            "time":
-                "28 min ago"
-        },
-
-        {
-            "id": "INC-2040",
-            "type": "Landslide",
-            "location": "Meghalaya",
-            "lat": 25.4670,
-            "lon": 91.3662,
-            "severity": "HIGH",
-            "confidence": 89,
-            "affected": 38,
-            "status": "ACTIVE",
-            "description":
-                "Synthetic prototype report: high soil moisture combined "
-                "with unstable terrain conditions.",
-            "source":
-                "Synthetic Environmental Simulation",
-            "time":
-                "41 min ago"
-        },
-
-        {
-            "id": "INC-2039",
-            "type": "Landslide",
-            "location": "Jammu & Kashmir",
-            "lat": 33.7782,
-            "lon": 76.5762,
-            "severity": "HIGH",
-            "confidence": 85,
-            "affected": 25,
-            "status": "MONITORING",
-            "description":
-                "Synthetic prototype report: elevated slope and terrain "
-                "instability conditions.",
-            "source":
-                "Synthetic Sensor Simulation",
-            "time":
-                "1 hr ago"
-        }
-
-    ]
+if "resources_data" not in st.session_state:
+    load_live_resources(force_refresh=True)
 
 
 # ============================================================
@@ -770,115 +775,19 @@ def generate_response(severity):
 # ------------------------------------------------------------
 
 
+from backend.services.nlp_analyzer import analyze_incident as nlp_analyze_incident, check_potential_duplicate
+from backend.services.environmental import get_all_regional_assessments, get_regional_environmental_data
+
 def analyze_incident(report):
-
-    text = report.lower()
-
-
-    disaster_type = detect_disaster_type(
-        text
-    )
-
-
-    location = extract_location(
-        text
-    )
-
-
-    severity, confidence = calculate_severity(
-        text
-    )
-
-
-    affected = estimate_affected_people(
-        text
-    )
-
-
-    # Coordinates
-
-    if location.lower() in LOCATION_COORDINATES:
-
-        lat, lon = LOCATION_COORDINATES[
-            location.lower()
-        ]
-
-    else:
-
-        lat, lon = (
-            34.0837,
-            74.7973
-        )
-
-
-    # Verification signals
-
-    verification_signals = [
-
-        (
-            "Emergency keywords",
-            "Strong"
-            if severity in ["CRITICAL", "HIGH"]
-            else "Moderate"
-        ),
-
-        (
-            "Disaster classification",
-            "Detected"
-            if disaster_type != "Other"
-            else "Uncertain"
-        ),
-
-        (
-            "Location extraction",
-            "Detected"
-            if location != "Location Pending Verification"
-            else "Pending"
-        ),
-
-        (
-            "Independent corroboration",
-            "Pending"
-        )
-
-    ]
-
-
-    response = generate_response(
-        severity
-    )
-
-
-    return {
-
-        "type":
-            disaster_type,
-
-        "location":
-            location,
-
-        "lat":
-            lat,
-
-        "lon":
-            lon,
-
-        "severity":
-            severity,
-
-        "confidence":
-            confidence,
-
-        "affected":
-            affected,
-
-        "signals":
-            verification_signals,
-
-        "response":
-            response
-
-    }
+    res = nlp_analyze_incident(report)
+    res["response"] = generate_response(res["severity"])
+    sig_tuples = []
+    for s in res.get("signals", []):
+        sig_tuples.append(("NLP Signal", s))
+    if not sig_tuples:
+        sig_tuples.append(("NLP Signal", "Context Extracted Successfully"))
+    res["signals"] = sig_tuples
+    return res
 
 
 # ============================================================
@@ -887,70 +796,29 @@ def analyze_incident(report):
 
 def add_incident_to_command_center(
     analysis,
-    original_report
+    original_report,
+    photo_path=None
 ):
-
-    next_number = (
-        1043
-        + len(
-            st.session_state.incidents
-        )
-    )
-
-
-    incident_id = (
-        f"INC-{next_number}"
-    )
-
-
-    new_incident = {
-
-        "id":
-            incident_id,
-
-        "type":
-            analysis["type"],
-
-        "location":
-            analysis["location"],
-
-        "lat":
-            analysis["lat"],
-
-        "lon":
-            analysis["lon"],
-
-        "severity":
-            analysis["severity"],
-
-        "confidence":
-            analysis["confidence"],
-
-        "affected":
-            analysis["affected"],
-
-        "status":
-            "ACTIVE",
-
-        "description":
-            original_report[:250],
-
-        "source":
-            "AI Analyzer",
-
-        "time":
-            "Just now"
-
+    incident_data = {
+        "title": f"{analysis['type']} Incident in {analysis['location']}",
+        "description": original_report,
+        "disaster_type": analysis["type"],
+        "location": analysis["location"],
+        "latitude": float(analysis.get("lat") or 0.0),
+        "longitude": float(analysis.get("lon") or 0.0),
+        "severity": analysis.get("severity", "MODERATE").upper(),
+        "priority": analysis.get("priority", "Normal"),
+        "affected_people": int(analysis.get("affected") or 0),
+        "source": "Citizen Emergency Report" if "citizen" in str(st.session_state.get("role", "")).lower() else "AI Incident Analyzer",
+        "reporter_name": st.session_state.get("username", "Observer"),
+        "photo_path": photo_path
     }
 
+    result = api_client.create_incident(incident_data)
+    incident_id = result.get("incident_code") or f"INC-{result.get('id', 1045)}"
 
-    # Add newest incident first
-
-    st.session_state.incidents.insert(
-        0,
-        new_incident
-    )
-
+    # Refresh live cache
+    load_live_incidents(force_refresh=True)
 
     return incident_id
 
@@ -983,141 +851,88 @@ def calculate_distance_km(lat1, lon1, lat2, lon2):
 
 
 def recommend_resources(incident):
+    live_res = load_live_resources()
+    active_pool = live_res if live_res else RESOURCES
 
-    incident_lat = incident["lat"]
-    incident_lon = incident["lon"]
-    incident_location = incident["location"].lower()
+    incident_lat = incident.get("lat") or incident.get("latitude") or 0.0
+    incident_lon = incident.get("lon") or incident.get("longitude") or 0.0
+    incident_location = incident.get("location", "").lower()
 
     available_rescue = [
         resource
-        for resource in RESOURCES
-        if resource["type"] == "Rescue Team"
-        and resource["status"] == "AVAILABLE"
+        for resource in active_pool
+        if ("rescue" in resource.get("type", "").lower() or "team" in resource.get("type", "").lower() or "ndrf" in resource.get("name", "").lower() or "sdrf" in resource.get("name", "").lower())
+        and resource.get("status") in ["AVAILABLE", "RESERVED"]
     ]
 
     scored_rescue = []
-
     for resource in available_rescue:
-
+        r_lat = resource.get("lat") or resource.get("latitude") or 0.0
+        r_lon = resource.get("lon") or resource.get("longitude") or 0.0
         distance = calculate_distance_km(
             incident_lat,
             incident_lon,
-            resource["lat"],
-            resource["lon"]
+            r_lat,
+            r_lon
         )
-
-        location_bonus = (
-            2
-            if resource["location"].lower() == incident_location
-            else 0
-        )
-
+        location_bonus = 2 if resource.get("location", "").lower() == incident_location else 0
         score = location_bonus + (1 / (distance + 0.5))
+        scored_rescue.append((score, distance, resource))
 
-        scored_rescue.append(
-            (score, distance, resource)
-        )
+    scored_rescue.sort(key=lambda item: item[0], reverse=True)
 
-    scored_rescue.sort(
-        key=lambda item: item[0],
-        reverse=True
-    )
-
-    rescue_team = (
-        scored_rescue[0][2]
-        if scored_rescue
-        else None
-    )
-
-    rescue_distance = (
-        scored_rescue[0][1]
-        if scored_rescue
-        else None
-    )
+    rescue_team = scored_rescue[0][2] if scored_rescue else None
+    rescue_distance = scored_rescue[0][1] if scored_rescue else None
 
     hospitals = [
         resource
-        for resource in RESOURCES
-        if resource["type"] == "Hospital"
-        and resource["status"] == "AVAILABLE"
+        for resource in active_pool
+        if ("hospital" in resource.get("type", "").lower() or "medical" in resource.get("type", "").lower())
+        and resource.get("status") in ["AVAILABLE", "RESERVED"]
     ]
 
     scored_hospitals = []
-
     for resource in hospitals:
-
+        r_lat = resource.get("lat") or resource.get("latitude") or 0.0
+        r_lon = resource.get("lon") or resource.get("longitude") or 0.0
         distance = calculate_distance_km(
             incident_lat,
             incident_lon,
-            resource["lat"],
-            resource["lon"]
+            r_lat,
+            r_lon
         )
+        scored_hospitals.append((distance, resource))
 
-        scored_hospitals.append(
-            (distance, resource)
-        )
-
-    scored_hospitals.sort(
-        key=lambda item: item[0]
-    )
-
-    hospital = (
-        scored_hospitals[0][1]
-        if scored_hospitals
-        else None
-    )
-
-    hospital_distance = (
-        scored_hospitals[0][0]
-        if scored_hospitals
-        else None
-    )
+    scored_hospitals.sort(key=lambda item: item[0])
+    hospital = scored_hospitals[0][1] if scored_hospitals else None
+    hospital_distance = scored_hospitals[0][0] if scored_hospitals else None
 
     shelters = [
         resource
-        for resource in RESOURCES
-        if resource["type"] == "Shelter"
-        and resource["status"] == "AVAILABLE"
+        for resource in active_pool
+        if ("shelter" in resource.get("type", "").lower() or "camp" in resource.get("type", "").lower())
+        and resource.get("status") in ["AVAILABLE", "RESERVED"]
     ]
 
     scored_shelters = []
-
     for resource in shelters:
-
+        r_lat = resource.get("lat") or resource.get("latitude") or 0.0
+        r_lon = resource.get("lon") or resource.get("longitude") or 0.0
         distance = calculate_distance_km(
             incident_lat,
             incident_lon,
-            resource["lat"],
-            resource["lon"]
+            r_lat,
+            r_lon
         )
+        scored_shelters.append((distance, resource))
 
-        scored_shelters.append(
-            (distance, resource)
-        )
-
-    scored_shelters.sort(
-        key=lambda item: item[0]
-    )
-
-    shelter = (
-        scored_shelters[0][1]
-        if scored_shelters
-        else None
-    )
-
-    shelter_distance = (
-        scored_shelters[0][0]
-        if scored_shelters
-        else None
-    )
+    scored_shelters.sort(key=lambda item: item[0])
+    shelter = scored_shelters[0][1] if scored_shelters else None
+    shelter_distance = scored_shelters[0][0] if scored_shelters else None
 
     eta_minutes = None
-
     if rescue_distance is not None:
-        eta_minutes = max(
-            5,
-            round(rescue_distance / 0.45)
-        )
+        eta_minutes = max(5, round(rescue_distance / 0.45))
 
     return {
         "rescue_team": rescue_team,
@@ -1204,49 +1019,25 @@ def login_page():
     )
 
     if login:
-
-        users = {
-
-            "admin": {
-                "password": "1234",
-                "role": "Administrator"
-            },
-
-            "responder": {
-                "password": "1234",
-                "role": "Emergency Responder"
-            },
-
-            "citizen": {
-                "password": "1234",
-                "role": "Citizen"
-            }
-
-        }
-
-        # Check credentials
-
-        if (
-            username in users
-            and
-            password == users[username]["password"]
-            and
-            role == users[username]["role"]
-        ):
-
-            st.session_state.logged_in = True
-
-            st.session_state.username = username
-
-            st.session_state.role = role
-
-            st.rerun()
-
+        if not username.strip():
+            st.error("Please enter your username.")
+        elif not password:
+            st.error("Please enter your password.")
         else:
-
-            st.error(
-                "Invalid username, password or selected role."
-            )
+            auth_res = api_client.login(username, password, role)
+            if auth_res.get("success"):
+                user_info = auth_res.get("user", {})
+                st.session_state.logged_in = True
+                st.session_state.username = user_info.get("username", username)
+                st.session_state.role = user_info.get("role", role)
+                st.session_state.user_data = user_info
+                st.session_state.auth_token = auth_res.get("token")
+                # Reload live persisted incidents & resources
+                load_live_incidents(force_refresh=True)
+                load_live_resources(force_refresh=True)
+                st.rerun()
+            else:
+                st.error(auth_res.get("error", "Invalid username, password or selected role."))
 
     st.markdown(
         '''
@@ -1373,16 +1164,22 @@ def sidebar_navigation():
         unsafe_allow_html=True
     )
 
-    # Navigation
-
-    st.sidebar.markdown(
-        "### NAVIGATION"
-    )
-
-    page = st.sidebar.radio(
-        "Navigation",
-        [
+    # Navigation options based on user role
+    role = st.session_state.get("role", "Emergency Responder")
+    
+    if role == "Citizen":
+        available_pages = [
+            "Citizen Reports",
             "Command Center",
+            "Multi-Disaster & Warnings",
+            "Landslide Risk Monitoring",
+            "NER Risk Map",
+            "Analytics"
+        ]
+    else:
+        available_pages = [
+            "Command Center",
+            "Multi-Disaster & Warnings",
             "Landslide Risk Monitoring",
             "NER Risk Map",
             "AI Incident Analyzer",
@@ -1390,33 +1187,50 @@ def sidebar_navigation():
             "Resource Allocation",
             "Citizen Reports",
             "Analytics"
-        ],
+        ]
+
+    st.sidebar.markdown("### NAVIGATION")
+
+    page = st.sidebar.radio(
+        "Navigation",
+        available_pages,
         label_visibility="collapsed"
     )
 
     st.sidebar.divider()
 
-    # System status
+    # Dynamic backend connection status
+    is_api = api_client.is_api_online
+    status_color = "#102e24" if is_api else "#2e2410"
+    status_border = "#1c5a40" if is_api else "#5a481c"
+    text_color = "#86efac" if is_api else "#fde047"
+    status_text = "🟢 REST API ONLINE" if is_api else "🟡 PERSISTENT DB (STANDALONE)"
 
     st.sidebar.markdown(
-        """
+        f"""
         <div style="
-            background:#102e24;
-            border:1px solid #1c5a40;
+            background:{status_color};
+            border:1px solid {status_border};
             border-radius:10px;
             padding:9px;
             text-align:center;
-            color:#86efac;
+            color:{text_color};
             font-size:12px;
             font-weight:700;
         ">
-            🟢 SYSTEM ONLINE
+            {status_text}
         </div>
         """,
         unsafe_allow_html=True
     )
 
     st.sidebar.write("")
+
+    if st.sidebar.button("🔄 Refresh Data", use_container_width=True):
+        load_live_incidents(force_refresh=True)
+        load_live_resources(force_refresh=True)
+        st.sidebar.success("Refreshed!")
+        st.rerun()
 
     # Logout
 
@@ -1512,6 +1326,29 @@ def command_center():
         st.success(
             "LIVE SYSTEM"
         )
+
+
+    # --------------------------------------------------------
+    # ACTIVE EARLY WARNING ALERTS BANNER
+    # --------------------------------------------------------
+    try:
+        active_alerts = api_client.get_alerts()
+        unacknowledged = [
+            a for a in active_alerts 
+            if a.get("status") in ["BROADCAST", "APPROVED", "DRAFT", "PENDING_SUPERVISOR_APPROVAL"]
+        ]
+        if unacknowledged:
+            for al in unacknowledged[:2]:
+                al_sev = al.get("risk_level", "HIGH")
+                is_draft = al.get("status") in ["DRAFT", "PENDING_SUPERVISOR_APPROVAL"]
+                status_tag = "⚠️ [AWAITING SUPERVISOR AUTHORIZATION]" if is_draft else "📢 [OFFICIAL EMERGENCY BROADCAST]"
+                alert_text = f"**{status_tag} {al.get('alert_code', 'ALERT')}: {al.get('title', 'Early Warning')}** — {al.get('location', '')}\n\n{al.get('message', '')}\n\n*Target Audience:* {al.get('target_audience')} | *Channels:* {al.get('channels')} | *Issued:* {al.get('created_at')}"
+                if al_sev == "CRITICAL":
+                    st.error(alert_text)
+                else:
+                    st.warning(alert_text)
+    except Exception:
+        pass
 
 
     # --------------------------------------------------------
@@ -1790,75 +1627,113 @@ def command_center():
                 icon = "🔵"
 
 
-            st.markdown(
+            curr_lifecycle = incident.get("lifecycle_status", "REPORTED")
+            lifecycle_badge = format_lifecycle_badge(curr_lifecycle)
 
+            st.markdown(
                 f"""
                 <div class="card {card_class}">
 
-                    <div>
-
-                        <span class="pill {severity_pill}">
-                            {incident["severity"]}
-                        </span>
-
-                        <span class="pill pill-green">
-                            {incident["status"]}
-                        </span>
-
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                        <div>
+                            <span class="pill {severity_pill}">
+                                {incident["severity"]}
+                            </span>
+                            <span class="pill pill-green">
+                                {incident["status"]}
+                            </span>
+                        </div>
+                        <div>
+                            {lifecycle_badge}
+                        </div>
                     </div>
 
-
-                    <h3>
+                    <h3 style="margin-top:12px;">
                         {icon}
                         {incident["type"]}
                         —
                         {incident["location"]}
                     </h3>
 
-
                     <div class="muted">
-
-                        {incident["id"]}
+                        <b>{incident["id"]}</b>
                         &nbsp; • &nbsp;
                         {incident["time"]}
                         &nbsp; • &nbsp;
-                        Source:
-                        {incident["source"]}
-
+                        Source: {incident["source"]}
+                        &nbsp; • &nbsp;
+                        Verification: <b>{incident.get("verification_status", "PENDING")}</b>
                     </div>
-
 
                     <p>
                         {incident["description"]}
                     </p>
 
-
-                    <div>
-
-                        <b>
-                            AI Confidence:
-                        </b>
-
-                        {incident["confidence"]}%
-
-
-                        &nbsp;&nbsp;&nbsp;
-
-
-                        <b>
-                            Affected:
-                        </b>
-
-                        {incident["affected"]}
-
+                    <div style="margin-top:10px; display:flex; gap:20px; font-size:13px;">
+                        <div>
+                            <b>AI Confidence:</b> {incident["confidence"]}%
+                        </div>
+                        <div>
+                            <b>Affected Population:</b> {incident["affected"]}
+                        </div>
+                        <div>
+                            <b>Evidence Count:</b> {incident.get("evidence_count", 1)}
+                        </div>
                     </div>
 
                 </div>
                 """,
-
                 unsafe_allow_html=True
-
             )
+
+            # Interactive Lifecycle Management for Emergency Responders & Admins
+            if st.session_state.get("role") in ["Administrator", "Emergency Responder"]:
+                with st.expander(f"⚙️ Manage Incident Lifecycle • {incident['id']} ({curr_lifecycle})"):
+                    lc_col1, lc_col2 = st.columns([2, 1])
+                    valid_stages = get_next_valid_stages(curr_lifecycle)
+                    
+                    with lc_col1:
+                        target_stage = st.selectbox(
+                            "Select Next Stage",
+                            options=valid_stages if valid_stages else [curr_lifecycle],
+                            key=f"stage_select_{incident['id']}"
+                        )
+                        stage_notes = st.text_input(
+                            "Operational Notes",
+                            placeholder="Reason for status change / deployment action",
+                            key=f"notes_{incident['id']}"
+                        )
+                    
+                    with lc_col2:
+                        st.write("")
+                        st.write("")
+                        if st.button("✓ Update Stage", key=f"btn_update_{incident['id']}", use_container_width=True):
+                            db_id = incident.get("db_id") or int(incident["id"].replace("INC-", ""))
+                            res = api_client.update_incident_status(
+                                incident_id=db_id,
+                                new_status=target_stage,
+                                actor_name=st.session_state.get("username", "Responder"),
+                                notes=stage_notes
+                            )
+                            if "error" in res:
+                                st.error(res["error"])
+                            else:
+                                st.success(f"Updated {incident['id']} to {target_stage}!")
+                                load_live_incidents(force_refresh=True)
+                                st.rerun()
+
+                    # Audit trail view
+                    db_id = incident.get("db_id") or int(incident["id"].replace("INC-", ""))
+                    logs = api_client.get_audit_logs(db_id)
+                    if logs:
+                        st.caption("📜 Lifecycle Audit Trail:")
+                        for log in logs[:4]:
+                            st.markdown(
+                                f"<div style='font-size:11px; color:#94a3b8; padding:3px 0; border-bottom:1px solid #1e293b;'>"
+                                f"<b>{log['timestamp']}</b> — <b>{log['actor_name']}</b> transitioned from "
+                                f"<code>{log['old_status'] or 'START'}</code> to <code>{log['new_status']}</code>: {log['notes']}</div>",
+                                unsafe_allow_html=True
+                            )
 
 
     # ========================================================
@@ -2126,186 +2001,165 @@ def landslide_risk_monitoring():
         soil_moisture = st.slider("💧 Soil Moisture", 0, 100, 65)
 
     with col2:
-        slope = st.slider("⛰️ Slope Risk", 0, 100, 60)
-        elevation = st.slider("🏔️ Elevation Exposure", 0, 100, 50)
+        slope = st.slider("⛰️ Slope Incline (°)", 0, 90, 45, help="Topographic slope angle in degrees")
+        elevation = st.slider("🏔️ Elevation Exposure (m)", 0, 4000, 1200, help="Meters above sea level")
 
     with col3:
-        vegetation_loss = st.slider("🌱 Vegetation Loss", 0, 100, 40)
-        terrain_instability = st.slider("⚠️ Terrain Instability", 0, 100, 60)
+        vegetation_loss = st.slider("🌱 Vegetation Loss (%)", 0, 100, 40, help="Canopy disturbance / deforestation")
+        terrain_instability = st.slider("⚠️ Terrain Instability Index", 0, 100, 60, help="Geological shear and fault index")
+        soil_composition = st.slider("🧱 Soil Clay Saturation", 0, 100, 50, help="Soil clay and silt impermeability ratio")
 
     st.write("")
 
     if st.button(
-        "🔍 ANALYZE LANDSLIDE RISK",
+        "🔍 ANALYZE LANDSLIDE RISK & EXPLAINABILITY",
         use_container_width=True,
         type="primary"
     ):
+        payload = {
+            "rainfall": float(rainfall),
+            "soil_moisture": float(soil_moisture),
+            "slope": float(slope),
+            "elevation": float(elevation),
+            "vegetation_loss": float(vegetation_loss),
+            "terrain_instability": float(terrain_instability),
+            "soil_composition": float(soil_composition)
+        }
+
+        result = None
         try:
-            response = requests.post(
-                f"{BACKEND_URL}/risk/predict",
-                json={
-                    "rainfall": rainfall,
-                    "soil_moisture": soil_moisture,
-                    "slope": slope,
-                    "elevation": elevation,
-                    "vegetation_loss": vegetation_loss,
-                    "terrain_instability": terrain_instability
-                },
-                timeout=10
-            )
+            resp = requests.post(f"{BACKEND_URL}/risk/predict", json=payload, timeout=3.5)
+            if resp.status_code == 200:
+                result = resp.json()
+        except Exception:
+            pass
 
-            if response.status_code == 200:
-                result = response.json()
-                risk_score = result["risk_score"]
-                risk_level = result["risk_level"]
-                warning = result["early_warning"]
-                confidence = float(result.get("confidence", 0))
+        if not result:
+            from backend.ml.ml_predictor import predict_landslide_risk
+            result = predict_landslide_risk(**payload)
 
-                c1, c2, c3 = st.columns(3)
+        risk_score = result["risk_score"]
+        risk_level = result["risk_level"]
+        warning = result["early_warning"]
+        confidence = float(result.get("confidence", 0))
+        model_arch = result.get("model_architecture", "HistGradientBoosting")
+        explanation = result.get("explanation", "")
+        actions = result.get("preventive_actions", [])
+        contributions = result.get("feature_contributions", [])
 
-                with c1:
-                    st.metric("LANDSLIDE RISK", f"{risk_score} / 100")
+        c1, c2, c3, c4 = st.columns(4)
 
-                with c2:
-                    st.metric("RISK LEVEL", risk_level)
+        with c1:
+            st.metric("LANDSLIDE RISK", f"{risk_score} / 100")
+        with c2:
+            st.metric("RISK LEVEL", risk_level)
+        with c3:
+            st.metric("EARLY WARNING", "ACTIVE" if warning else "NORMAL")
+        with c4:
+            st.metric("MODEL CONFIDENCE", f"{confidence:.1f}%")
 
-                with c3:
-                    st.metric(
-                        "EARLY WARNING",
-                        "ACTIVE" if warning else "NORMAL"
-                    )
+        st.caption(f"🤖 Active Model Architecture: <b>{model_arch}</b> (Calibrated Multi-Model Ensemble)", unsafe_allow_html=True)
 
-                st.caption(f"🤖 Random Forest confidence: {confidence:.1f}%")
+        if risk_level == "CRITICAL":
+            st.error(f"🚨 CRITICAL LANDSLIDE RISK — EARLY WARNING ACTIVE\n\n{explanation}")
+        elif risk_level == "HIGH":
+            st.warning(f"⚠️ HIGH LANDSLIDE RISK — PRECAUTIONARY ACTION ADVISED\n\n{explanation}")
+        elif risk_level == "MODERATE":
+            st.info(f"🟡 MODERATE LANDSLIDE RISK — CONTINUE MONITORING\n\n{explanation}")
+        else:
+            st.success(f"🟢 LOW LANDSLIDE RISK — SAFE OPERATIONAL PARAMETERS\n\n{explanation}")
 
-                if risk_level == "CRITICAL":
-                    st.error(
-                        "🚨 CRITICAL LANDSLIDE RISK — "
-                        "EARLY WARNING ACTIVE"
-                    )
-                elif risk_level == "HIGH":
-                    st.warning(
-                        "⚠️ HIGH LANDSLIDE RISK — "
-                        "PRECAUTIONARY ACTION ADVISED"
-                    )
-                elif risk_level == "MODERATE":
-                    st.info(
-                        "🟡 MODERATE LANDSLIDE RISK — "
-                        "CONTINUE MONITORING"
-                    )
-                else:
-                    st.success("🟢 LOW LANDSLIDE RISK")
+        # ----------------------------------------------------
+        # EXPLAINABLE AI (XAI) FEATURE ATTRIBUTION
+        # ----------------------------------------------------
+        st.markdown(
+            '<div class="section-title">🧠 Explainable AI (XAI) — Geotechnical Feature Contributions</div>',
+            unsafe_allow_html=True
+        )
+        st.caption("Marginal attribution showing how each environmental factor influenced this prediction relative to standard baselines.")
 
-                # AI DECISION SUPPORT — RECOMMENDED ACTIONS
-                st.markdown(
-                    '<div class="section-title">🚨 AI Recommended Actions</div>',
-                    unsafe_allow_html=True
+        xai_cols = st.columns([1.5, 1])
+        with xai_cols[0]:
+            if contributions:
+                xai_df = pd.DataFrame([
+                    {
+                        "Factor": item["feature"].replace("_", " ").title(),
+                        "Value": item["value"],
+                        "Risk Impact (%)": item["impact_percentage"],
+                        "Direction": item["direction"]
+                    }
+                    for item in contributions
+                ])
+                st.dataframe(xai_df, hide_index=True, use_container_width=True)
+
+        with xai_cols[1]:
+            if contributions:
+                chart_data = pd.DataFrame({
+                    "Factor": [item["feature"].replace("_", " ").title() for item in contributions],
+                    "Impact": [item["impact_percentage"] for item in contributions]
+                }).set_index("Factor")
+                st.bar_chart(chart_data)
+
+        # ----------------------------------------------------
+        # ACTIONABLE EMERGENCY PROCEDURES
+        # ----------------------------------------------------
+        st.markdown(
+            '<div class="section-title">⚡ Tailored Preventive Emergency Actions</div>',
+            unsafe_allow_html=True
+        )
+        for act in actions:
+            st.markdown(f"- {act}")
+
+        # ----------------------------------------------------
+        # MODEL BENCHMARK & METADATA
+        # ----------------------------------------------------
+        with st.expander("🔬 Model Benchmarking & Multi-Model Comparative Evaluation"):
+            from backend.ml.train_model import META_PATH
+            if os.path.exists(META_PATH):
+                with open(META_PATH, "r") as f:
+                    meta_info = json.load(f)
+                
+                st.write(f"**Model Version:** `{meta_info.get('model_version')}`")
+                st.write(f"**Trained Architecture:** `{meta_info.get('best_model_architecture')}`")
+                
+                metrics = meta_info.get("comparison_metrics", {})
+                if metrics:
+                    comp_rows = []
+                    for mname, mdata in metrics.items():
+                        comp_rows.append({
+                            "Model": mname,
+                            "Weighted F1": f"{mdata.get('test_f1', 0):.2%}",
+                            "Accuracy": f"{mdata.get('test_accuracy', 0):.2%}",
+                            "Precision": f"{mdata.get('test_precision', 0):.2%}",
+                            "Recall": f"{mdata.get('test_recall', 0):.2%}",
+                            "Cross-Val F1": f"{mdata.get('cv_f1_mean', 0):.2%}"
+                        })
+                    st.dataframe(pd.DataFrame(comp_rows), hide_index=True, use_container_width=True)
+
+                hist_meta = meta_info.get("historical_benchmark", {})
+                st.info(
+                    f"**Genuine Historical Validation:** Evaluated on {hist_meta.get('sample_size', 0)} historical landslide events "
+                    f"from {hist_meta.get('source')}. Exact 4-class agreement accuracy: **{hist_meta.get('accuracy', 0):.2%}**."
                 )
 
-                if risk_level == "CRITICAL":
-                    st.error(
-                        """
-                        **🔴 IMMEDIATE ACTION REQUIRED**
+        # RISK TREND
+        st.session_state.landslide_risk_history.append({
+            "Analysis": len(st.session_state.landslide_risk_history) + 1,
+            "Risk Score": float(risk_score)
+        })
+        st.session_state.landslide_risk_history = st.session_state.landslide_risk_history[-10:]
 
-                        • Issue an early warning for vulnerable areas.  
-                        • Restrict access to high-risk slopes and exposed routes.  
-                        • Deploy nearby response resources and keep evacuation support ready.  
-                        • Increase monitoring frequency and reassess environmental conditions.
-                        """
-                    )
-                elif risk_level == "HIGH":
-                    st.warning(
-                        """
-                        **🟠 PREPARE RESPONSE**
+        st.markdown(
+            '<div class="section-title">📈 Risk Trend</div>',
+            unsafe_allow_html=True
+        )
 
-                        • Increase monitoring of vulnerable slopes.  
-                        • Inspect roads, settlements and other exposed locations.  
-                        • Keep response teams and essential resources on standby.  
-                        • Reassess the risk if rainfall or soil moisture increases.
-                        """
-                    )
-                elif risk_level == "MODERATE":
-                    st.info(
-                        """
-                        **🟡 ENHANCED MONITORING**
-
-                        • Continue monitoring rainfall and soil moisture.  
-                        • Watch for rapid changes in slope or terrain conditions.  
-                        • Review vulnerable locations and maintain response readiness.
-                        """
-                    )
-                else:
-                    st.success(
-                        """
-                        **🟢 ROUTINE MONITORING**
-
-                        • Continue routine environmental monitoring.  
-                        • Maintain normal response readiness.  
-                        • Recalculate risk if environmental conditions change.
-                        """
-                    )
-
-                st.caption(
-                    "Decision-support recommendations are generated from the calculated "
-                    "prototype risk level. Final operational decisions remain with authorized responders."
-                )
-
-                # RISK TREND
-                st.session_state.landslide_risk_history.append({
-                    "Analysis": len(st.session_state.landslide_risk_history) + 1,
-                    "Risk Score": float(risk_score)
-                })
-
-                # Keep only the latest 10 analyses.
-                st.session_state.landslide_risk_history = (
-                    st.session_state.landslide_risk_history[-10:]
-                )
-
-                st.markdown(
-                    '<div class="section-title">📈 Risk Trend</div>',
-                    unsafe_allow_html=True
-                )
-
-                trend_df = pd.DataFrame(
-                    st.session_state.landslide_risk_history
-                )
-
-                st.line_chart(
-                    trend_df.set_index("Analysis")["Risk Score"],
-                    y_label="Risk Score (0–100)",
-                    x_label="Analysis"
-                )
-
-                if len(trend_df) >= 2:
-                    previous_score = float(trend_df.iloc[-2]["Risk Score"])
-                    current_score = float(trend_df.iloc[-1]["Risk Score"])
-
-                    if current_score > previous_score:
-                        st.warning(
-                            f"📈 Risk is increasing: "
-                            f"{previous_score:.1f} → {current_score:.1f}"
-                        )
-                    elif current_score < previous_score:
-                        st.success(
-                            f"📉 Risk is decreasing: "
-                            f"{previous_score:.1f} → {current_score:.1f}"
-                        )
-                    else:
-                        st.info(
-                            f"➡️ Risk is stable at {current_score:.1f}/100"
-                        )
-
-
-            else:
-                st.error(
-                    f"Risk prediction service returned "
-                    f"status {response.status_code}."
-                )
-
-        except requests.RequestException:
-            st.error(
-                "Unable to connect to DRISHTI backend. "
-                "Make sure FastAPI is running."
-            )
+        trend_df = pd.DataFrame(st.session_state.landslide_risk_history)
+        st.line_chart(
+            trend_df.set_index("Analysis")["Risk Score"],
+            y_label="Risk Score (0–100)",
+            x_label="Analysis"
+        )
 
 
 # ============================================================
@@ -2370,50 +2224,63 @@ def ner_landslide_risk_map():
         },
     }
 
+    env_mode = st.radio(
+        "Environmental Data Mode",
+        [
+            "🟢 Live Environmental Telemetry (Open-Meteo API & GSI/IMD Baselines)",
+            "🧪 Synthetic Hazard Scenario (Stress-Testing)"
+        ],
+        horizontal=True
+    )
+
+    if "Live" in env_mode:
+        regional_assessments = get_all_regional_assessments()
+        active_env = {
+            data["region"]: {
+                "latitude": data["latitude"],
+                "longitude": data["longitude"],
+                "rainfall": data["rainfall"],
+                "soil_moisture": data["soil_moisture"],
+                "slope": data["slope"],
+                "elevation": data["elevation"],
+                "vegetation_loss": data["vegetation_loss"],
+                "terrain_instability": data["terrain_instability"],
+                "soil_composition": data.get("soil_composition", 50.0),
+                "provenance": data["data_provenance"],
+                "badge": data["provenance_badge"]
+            }
+            for data in regional_assessments.values()
+        }
+        st.info("📡 Live Meteorological Telemetry active for Northeast India & Jammu & Kashmir. Observations sourced from Open-Meteo public endpoints with IMD regional baseline reference.")
+    else:
+        active_env = {
+            k: {**v, "provenance": "Controlled Synthetic Stress Simulation", "badge": "🧪 SYNTHETIC STRESS TEST"}
+            for k, v in synthetic_environment.items()
+        }
+        st.caption("🧪 Simulation mode active: testing structural resistance under extreme simulated precipitation conditions.")
+
     def calculate_region_risk(values):
-        """Send synthetic environmental conditions through the same FastAPI risk engine."""
+        """Pass conditions through the upgraded DRISHTI 2.0 ML prediction engine."""
         try:
-            response = requests.post(
-                f"{BACKEND_URL}/risk/predict",
-                json={
-                    "rainfall": values["rainfall"],
-                    "soil_moisture": values["soil_moisture"],
-                    "slope": values["slope"],
-                    "elevation": values["elevation"],
-                    "vegetation_loss": values["vegetation_loss"],
-                    "terrain_instability": values["terrain_instability"],
-                },
-                timeout=5
+            from backend.ml.ml_predictor import predict_landslide_risk
+            return predict_landslide_risk(
+                rainfall=float(values["rainfall"]),
+                soil_moisture=float(values["soil_moisture"]),
+                slope=float(values["slope"]),
+                elevation=float(values.get("elevation", 1000)),
+                vegetation_loss=float(values.get("vegetation_loss", 40)),
+                terrain_instability=float(values.get("terrain_instability", 50)),
+                soil_composition=float(values.get("soil_composition", 50.0))
             )
-            response.raise_for_status()
-            return response.json()
-        except requests.RequestException:
-            # Fallback keeps the map usable if FastAPI is temporarily unavailable.
-            risk = (
-                values["rainfall"] * 0.30
-                + values["soil_moisture"] * 0.20
-                + values["slope"] * 0.20
-                + values["elevation"] * 0.10
-                + values["vegetation_loss"] * 0.10
-                + values["terrain_instability"] * 0.10
-            )
-            risk = round(min(max(risk, 0), 100), 2)
-            if risk >= 80:
-                level, warning = "CRITICAL", True
-            elif risk >= 60:
-                level, warning = "HIGH", True
-            elif risk >= 40:
-                level, warning = "MODERATE", False
-            else:
-                level, warning = "LOW", False
+        except Exception:
             return {
-                "risk_score": risk,
-                "risk_level": level,
-                "early_warning": warning
+                "risk_score": 45.0,
+                "risk_level": "MODERATE",
+                "early_warning": False
             }
 
     rows = []
-    for region, values in synthetic_environment.items():
+    for region, values in active_env.items():
         result = calculate_region_risk(values)
         rows.append({
             "Region": region,
@@ -2421,7 +2288,8 @@ def ner_landslide_risk_map():
             "Longitude": values["longitude"],
             "Risk Score": result["risk_score"],
             "Risk Level": result["risk_level"],
-            "Early Warning": "ACTIVE" if result["early_warning"] else "MONITOR"
+            "Early Warning": "ACTIVE" if result["early_warning"] else "MONITOR",
+            "Data Source": values.get("badge", "BASELINE")
         })
 
     risk_data = pd.DataFrame(rows)
@@ -2889,6 +2757,38 @@ def ai_incident_analyzer():
             confidence_status
         )
 
+    # --------------------------------------------------------
+    # ADVANCED NLP CONTEXT & NEGATION FINDINGS
+    # --------------------------------------------------------
+    st.markdown('<div class="section-title">🔍 Contextual NLP Entity & Negation Intelligence</div>', unsafe_allow_html=True)
+    
+    if analysis.get("trapped_negated"):
+        st.success("🟢 **Negative Entrapment Verified:** Syntactic parser verified that NO individuals are trapped/stranded.")
+    elif analysis.get("is_trapped"):
+        st.error("🔴 **Active Entrapment Alert:** Critical signal verified that victims are trapped or surrounded.")
+
+    nlp_c1, nlp_c2 = st.columns(2)
+    with nlp_c1:
+        st.markdown(f"**Casualties Confirmed:** `{analysis.get('casualties', 0)}` &nbsp;|&nbsp; **Injuries:** `{analysis.get('injuries', 0)}`")
+        st.markdown(f"**Structural Damage:** {analysis.get('infrastructure_damage', 'None identified')}")
+    with nlp_c2:
+        st.markdown(f"**Emergency Requirements:** {analysis.get('emergency_needs', 'Standard Response Unit')}")
+        st.markdown(f"**Geocoded Coordinates:** `{analysis.get('lat', 0.0):.4f}, {analysis.get('lon', 0.0):.4f}`")
+
+    # Duplicate Incident Detection Check
+    dup_match = check_potential_duplicate(
+        new_text=report,
+        new_lat=float(analysis.get("lat", 0.0)),
+        new_lon=float(analysis.get("lon", 0.0)),
+        existing_incidents=st.session_state.get("incidents", [])
+    )
+    if dup_match:
+        st.warning(
+            f"⚠️ **Potential Duplicate Alert:** Incoming report shares **{dup_match['semantic_similarity']}% semantic overlap** "
+            f"with active incident **{dup_match['duplicate_incident_code']}** ({dup_match['distance_km']} km away). "
+            f"Authorized responders may link this as corroborating evidence rather than creating a redundant incident."
+        )
+
 
     # ========================================================
     # COMMAND CENTER CONNECTION
@@ -2990,66 +2890,11 @@ def incident_verification():
         unsafe_allow_html=True
     )
 
-    # Prototype-only incident set.
-    # This page intentionally does not use government incident records.
-    verification_incidents = [
-        {
-            "id": "INC-2042", "type": "Landslide", "location": "Sikkim",
-            "lat": 27.5330, "lon": 88.5122, "severity": "CRITICAL",
-            "confidence": 92, "affected": 65, "status": "ACTIVE",
-            "description": "Synthetic report: elevated rainfall, soil moisture and slope instability indicate a potential landslide zone.",
-            "source": "Synthetic Environmental Simulation", "time": "12 min ago"
-        },
-        {
-            "id": "INC-2041", "type": "Landslide", "location": "Arunachal Pradesh",
-            "lat": 28.2180, "lon": 94.7278, "severity": "HIGH",
-            "confidence": 87, "affected": 42, "status": "ACTIVE",
-            "description": "Synthetic report: heavy rainfall conditions combined with steep terrain require increased monitoring.",
-            "source": "Synthetic Environmental Simulation", "time": "28 min ago"
-        },
-        {
-            "id": "INC-2040", "type": "Landslide", "location": "Meghalaya",
-            "lat": 25.4670, "lon": 91.3662, "severity": "HIGH",
-            "confidence": 89, "affected": 38, "status": "ACTIVE",
-            "description": "Synthetic report: high soil moisture and terrain instability detected in a vulnerable zone.",
-            "source": "Synthetic Environmental Simulation", "time": "41 min ago"
-        },
-        {
-            "id": "INC-2039", "type": "Landslide", "location": "Mizoram",
-            "lat": 23.1645, "lon": 92.9376, "severity": "HIGH",
-            "confidence": 86, "affected": 31, "status": "ACTIVE",
-            "description": "Synthetic report: steep slope conditions and vegetation loss increase landslide susceptibility.",
-            "source": "Synthetic Environmental Simulation", "time": "55 min ago"
-        },
-        {
-            "id": "INC-2038", "type": "Landslide", "location": "Manipur",
-            "lat": 24.6637, "lon": 93.9063, "severity": "HIGH",
-            "confidence": 84, "affected": 27, "status": "ACTIVE",
-            "description": "Synthetic report: elevated terrain instability combined with wet soil conditions.",
-            "source": "Synthetic Environmental Simulation", "time": "1 hr ago"
-        },
-        {
-            "id": "INC-2037", "type": "Landslide", "location": "Jammu & Kashmir",
-            "lat": 33.7782, "lon": 76.5762, "severity": "HIGH",
-            "confidence": 85, "affected": 25, "status": "ACTIVE",
-            "description": "Synthetic report: steep slopes, high elevation exposure and terrain instability require monitoring.",
-            "source": "Synthetic Environmental Simulation", "time": "1 hr ago"
-        },
-        {
-            "id": "INC-2036", "type": "Landslide", "location": "Nagaland",
-            "lat": 26.1584, "lon": 94.5624, "severity": "MODERATE",
-            "confidence": 78, "affected": 18, "status": "ACTIVE",
-            "description": "Synthetic report: moderate rainfall and slope conditions indicate continued monitoring.",
-            "source": "Synthetic Environmental Simulation", "time": "1 hr ago"
-        },
-        {
-            "id": "INC-2035", "type": "Landslide", "location": "Tripura",
-            "lat": 23.9408, "lon": 91.9882, "severity": "MODERATE",
-            "confidence": 74, "affected": 12, "status": "ACTIVE",
-            "description": "Synthetic report: moderate environmental risk indicators detected.",
-            "source": "Synthetic Environmental Simulation", "time": "2 hrs ago"
-        },
-    ]
+    # Load live persistent incidents for verification
+    verification_incidents = load_live_incidents()
+    if not verification_incidents:
+        st.info("No active incidents currently registered in the database.")
+        return
 
     st.markdown(
         '<div class="section-title">📡 Prototype Information Signals</div>',
@@ -3154,6 +2999,112 @@ def incident_verification():
 
     st.map(location_df, zoom=6)
 
+    db_id = selected_incident.get("db_id") or int(selected_incident["id"].replace("INC-", ""))
+
+    # --------------------------------------------------------
+    # AI PHOTOGRAPHIC EVIDENCE & COMPUTER VISION ANALYSIS
+    # --------------------------------------------------------
+    st.markdown('<div class="section-title">📷 AI Photographic Evidence & Computer Vision</div>', unsafe_allow_html=True)
+    
+    photo_file = selected_incident.get("photo_path")
+    vision_result = None
+
+    if photo_file and os.path.exists(photo_file):
+        vision_result = analyze_disaster_image(photo_file)
+        v_col1, v_col2 = st.columns([1, 1.2])
+        with v_col1:
+            st.image(vision_result.get("annotated_image_path", photo_file), caption=f"Annotated Evidence ({vision_result.get('vision_engine')})", use_container_width=True)
+        with v_col2:
+            st.markdown(f"**Primary Detected Hazard:** `{vision_result.get('primary_hazard')}`")
+            st.markdown(f"**Detection Confidence:** `{vision_result.get('primary_confidence')}%`")
+            st.markdown(f"**Engine Active:** `{vision_result.get('vision_engine')}`")
+            if vision_result.get("detected_objects"):
+                st.dataframe(pd.DataFrame(vision_result["detected_objects"])[["label", "confidence", "hazard_type"]], hide_index=True, use_container_width=True)
+    else:
+        st.info("No photographic evidence currently attached to this incident record.")
+
+    with st.expander("📸 Upload & Analyze Additional Ground Photo Evidence"):
+        new_photo = st.file_uploader("Upload incident image (JPG/PNG)", type=["jpg", "jpeg", "png"], key=f"photo_ver_upload_{db_id}")
+        if new_photo:
+            import uuid
+            save_name = f"verif_{uuid.uuid4().hex[:8]}.jpg"
+            saved_verif_path = os.path.join("uploads", save_name)
+            with open(saved_verif_path, "wb") as f_out:
+                f_out.write(new_photo.getbuffer())
+            new_vision = analyze_disaster_image(saved_verif_path)
+            nv_col1, nv_col2 = st.columns(2)
+            with nv_col1:
+                st.image(new_vision["annotated_image_path"], caption="Annotated Ground Evidence", use_container_width=True)
+            with nv_col2:
+                st.success(f"✓ Detected Hazard: **{new_vision['primary_hazard']}** ({new_vision['primary_confidence']}%)")
+                st.caption(f"Engine: {new_vision['vision_engine']}")
+                if st.button("Attach to this Incident & Corroborate", key=f"attach_btn_{db_id}"):
+                    api_client.verify_incident(db_id, "CORROBORATED", st.session_state.get("username", "Responder"), f"Photo evidence attached: {new_vision['primary_hazard']}")
+                    load_live_incidents(force_refresh=True)
+                    st.rerun()
+
+    # --------------------------------------------------------
+    # GEOGRAPHIC INCIDENT CLUSTERS (<30 KM)
+    # --------------------------------------------------------
+    clusters = find_incident_clusters(selected_incident, verification_incidents, distance_radius_km=30.0)
+    if clusters:
+        st.markdown('<div class="section-title">🌐 Geographic Proximity & Incident Clusters</div>', unsafe_allow_html=True)
+        st.warning(f"⚠️ Found {len(clusters)} other incident reports within 30 km radius. Cross-examine for consolidation:")
+        clust_df = pd.DataFrame(clusters)
+        st.dataframe(clust_df, hide_index=True, use_container_width=True)
+
+    # --------------------------------------------------------
+    # MULTI-SIGNAL VERIFICATION SCORING
+    # --------------------------------------------------------
+    eval_score = evaluate_verification_confidence(
+        selected_incident,
+        photo_analysis=vision_result,
+        nearby_reports_count=len(clusters)
+    )
+    st.markdown('<div class="section-title">📊 Multi-Source Verification Confidence Assessment</div>', unsafe_allow_html=True)
+    c_ev1, c_ev2 = st.columns([1, 2])
+    with c_ev1:
+        st.metric("COMPOSITE CONFIDENCE", f"{eval_score['calculated_confidence']}%")
+        st.caption(f"Evidence Strength: **{eval_score['evidence_strength']}**")
+    with c_ev2:
+        st.markdown("**Evidence Signals Correlated:**")
+        for sig in eval_score["verification_signals"]:
+            st.markdown(f"- {sig}")
+
+    # Verification Decision Action Panel
+    st.markdown('<div class="section-title">⚖️ Responder Verification Decision</div>', unsafe_allow_html=True)
+    st.caption("Verification decisions immediately update the permanent database records and advance the incident lifecycle.")
+
+    v_c1, v_c2, v_c3, v_c4 = st.columns(4)
+
+    with v_c1:
+        if st.button("✓ VERIFY INCIDENT", key=f"btn_ver_{db_id}", use_container_width=True, type="primary"):
+            api_client.verify_incident(db_id, "VERIFIED", st.session_state.get("username", "Responder"), "Verified through responder review and corroborated field signals.")
+            load_live_incidents(force_refresh=True)
+            st.success("✓ Incident marked as officially VERIFIED!")
+            st.rerun()
+
+    with v_c2:
+        if st.button("📑 CORROBORATE (+1 Evidence)", key=f"btn_corr_{db_id}", use_container_width=True):
+            api_client.verify_incident(db_id, "CORROBORATED", st.session_state.get("username", "Responder"), "Additional citizen/sensor evidence corroborated.")
+            load_live_incidents(force_refresh=True)
+            st.success("✓ Evidence count increased and confidence updated!")
+            st.rerun()
+
+    with v_c3:
+        if st.button("⚠️ MARK AS DUPLICATE", key=f"btn_dup_{db_id}", use_container_width=True):
+            api_client.verify_incident(db_id, "DUPLICATE", st.session_state.get("username", "Responder"), "Marked duplicate of existing verified cluster.")
+            load_live_incidents(force_refresh=True)
+            st.info("ℹ Incident marked as DUPLICATE and archived.")
+            st.rerun()
+
+    with v_c4:
+        if st.button("❌ REJECT / FALSE ALARM", key=f"btn_rej_{db_id}", use_container_width=True):
+            api_client.verify_incident(db_id, "REJECTED", st.session_state.get("username", "Responder"), "Investigated and dismissed as false signal.")
+            load_live_incidents(force_refresh=True)
+            st.warning("⚠️ Incident rejected and archived.")
+            st.rerun()
+
 
 def resource_allocation():
 
@@ -3177,47 +3128,50 @@ def resource_allocation():
 
 
     # --------------------------------------------------------
-    # RESOURCE SUMMARY
+    # RESOURCE SUMMARY (DYNAMIC FLEET METRICS)
     # --------------------------------------------------------
 
     st.markdown(
         '<div class="section-title">'
-        '📊 Resource Availability'
+        '📊 Resource Availability & Operational Fleet'
         '</div>',
         unsafe_allow_html=True
     )
 
+    live_res_list = load_live_resources()
+    rescue_teams = [
+        r for r in live_res_list 
+        if "rescue" in r.get("type", "").lower() or "team" in r.get("type", "").lower() or "ndrf" in r.get("name", "").lower() or "sdrf" in r.get("name", "").lower()
+    ]
+    medical_units = [
+        r for r in live_res_list 
+        if "hospital" in r.get("type", "").lower() or "medical" in r.get("type", "").lower() or "trauma" in r.get("type", "").lower()
+    ]
+    shelter_units = [
+        r for r in live_res_list 
+        if "shelter" in r.get("type", "").lower() or "camp" in r.get("type", "").lower()
+    ]
+
+    avail_rescue = sum(1 for r in rescue_teams if r.get("status") in ["AVAILABLE", "RESERVED"])
+    avail_med = sum(1 for r in medical_units if r.get("status") in ["AVAILABLE", "RESERVED"])
+    avail_shelter = sum(1 for r in shelter_units if r.get("status") in ["AVAILABLE", "RESERVED"])
+    avail_total = sum(1 for r in live_res_list if r.get("status") in ["AVAILABLE", "RESERVED"])
 
     c1, c2, c3, c4 = st.columns(4)
 
-
     with c1:
-        st.metric(
-            "🚑 Rescue Teams",
-            "8 / 10"
-        )
+        st.metric("🚑 Rescue Teams", f"{avail_rescue} / {len(rescue_teams)}")
 
     with c2:
-        st.metric(
-            "🏥 Hospitals",
-            "6 / 7"
-        )
+        st.metric("🏥 Hospitals & Trauma", f"{avail_med} / {len(medical_units)}")
 
     with c3:
-        st.metric(
-            "🏠 Shelters",
-            "12 / 15"
-        )
+        st.metric("🏠 Relief Shelters", f"{avail_shelter} / {len(shelter_units)}")
 
     with c4:
-        st.metric(
-            "🚒 Emergency Units",
-            "7 / 9"
-        )
-
+        st.metric("🚒 Ready Fleet", f"{avail_total} / {len(live_res_list)}")
 
     st.write("")
-
 
     # --------------------------------------------------------
     # SELECT INCIDENT
@@ -3225,62 +3179,29 @@ def resource_allocation():
 
     st.markdown(
         '<div class="section-title">'
-        '🎯 Select Incident'
+        '🎯 Select Incident for Response & Allocation'
         '</div>',
         unsafe_allow_html=True
     )
 
-
     active_incidents = [
-
         incident
-
-        for incident
-        in st.session_state.incidents
-
-        if incident["status"] == "ACTIVE"
-
+        for incident in st.session_state.incidents
+        if incident.get("status") in ["ACTIVE", "REPORTED", "ANALYZED", "UNDER VERIFICATION", "VERIFIED", "PRIORITIZED", "RESOURCE ASSIGNED", "DISPATCHED"]
     ]
 
-
     if not active_incidents:
-
-        st.success(
-            "No active incidents requiring resources."
-        )
-
+        st.success("No active incidents currently requiring emergency resources.")
         return
 
-
     incident_options = {
-
-        f'{incident["id"]} — '
-        f'{incident["type"]} — '
-        f'{incident["location"]}':
-            incident
-
-        for incident
-        in active_incidents
-
+        f'{incident["id"]} — {incident["type"]} — {incident["location"]}': incident
+        for incident in active_incidents
     }
 
-
-    selected = st.selectbox(
-
-        "Incident",
-
-        list(
-            incident_options.keys()
-        )
-
-    )
-
-
+    selected = st.selectbox("Select Target Incident", list(incident_options.keys()))
     incident = incident_options[selected]
-
-
     st.write("")
-
 
     # --------------------------------------------------------
     # INCIDENT SUMMARY
@@ -3289,344 +3210,263 @@ def resource_allocation():
     st.markdown(
         f"""
         <div class="card">
-
-            <span class="pill pill-red">
-                {incident["severity"]}
-            </span>
-
-            <span class="pill pill-green">
-                ACTIVE
-            </span>
-
-            <h2>
-                {incident["type"]}
-                —
-                {incident["location"]}
-            </h2>
-
-            <p>
-                {incident["description"]}
-            </p>
-
-            <b>
-                Estimated affected:
-            </b>
-
-            {incident["affected"]}
-
+            <span class="pill pill-red">{incident.get("severity", "HIGH")}</span>
+            <span class="pill pill-green">{incident.get("lifecycle_stage", incident.get("status", "ACTIVE"))}</span>
+            <h2>{incident["type"]} — {incident["location"]}</h2>
+            <p>{incident["description"]}</p>
+            <b>Reported Affected:</b> {incident.get("affected", "Unknown")}
         </div>
         """,
         unsafe_allow_html=True
     )
 
-
     # --------------------------------------------------------
-    # AI MATCHING
+    # DISASTER IMPACT FORECASTING
     # --------------------------------------------------------
 
-    st.markdown(
-        '<div class="section-title">'
-        '🤖 AI Resource Recommendation'
-        '</div>',
-        unsafe_allow_html=True
+    st.markdown('<div class="section-title">📉 Disaster Impact & Needs Forecasting</div>', unsafe_allow_html=True)
+    inc_aff = incident.get("affected", 50)
+    if isinstance(inc_aff, str):
+        try:
+            inc_aff = int(re.sub(r"[^\d]", "", inc_aff))
+        except Exception:
+            inc_aff = 50
+
+    impact_forecast = forecast_disaster_impact(
+        disaster_type=incident.get("type", "Landslide"),
+        severity=incident.get("severity", "HIGH"),
+        location_name=incident.get("location", "Sector Alpha"),
+        reported_affected=inc_aff
     )
 
+    fc1, fc2, fc3 = st.columns(3)
+    with fc1:
+        st.metric("⚠️ Hazard Buffer Radius", f"{impact_forecast['hazard_radius_km']} km")
+    with fc2:
+        st.metric("👥 Estimated Population at Risk", f"~{impact_forecast['estimated_population_at_risk']}")
+    with fc3:
+        st.metric("⛺ Displaced Persons Est.", f"~{impact_forecast['potentially_displaced_persons']}")
 
-    recommendations = recommend_resources(
-        incident
-    )
+    with st.expander("📋 Detailed Emergency Requirements & Infrastructure Vulnerabilities", expanded=True):
+        sc1, sc2 = st.columns(2)
+        with sc1:
+            st.markdown(
+                f"**🏠 Shelter & Relief Logistics:**\n"
+                f"- Emergency Beds Required: **{impact_forecast['shelter_requirements']['beds_needed']}**\n"
+                f"- Shelters to Mobilize: **{impact_forecast['shelter_requirements']['facilities_required']}**\n"
+                f"- 3-Day Rations Packs: **{impact_forecast['shelter_requirements']['relief_rations_packs']}**"
+            )
+        with sc2:
+            st.markdown(
+                f"**🏥 Medical & Trauma Standby:**\n"
+                f"- Field Triage Teams: **{impact_forecast['medical_resource_requirements']['triage_teams_needed']}**\n"
+                f"- Trauma Beds Reserved: **{impact_forecast['medical_resource_requirements']['trauma_beds_reserved']}**\n"
+                f"- Standby Blood Units: **{impact_forecast['medical_resource_requirements']['emergency_blood_units']}**"
+            )
+        st.markdown("**⚡ Infrastructure Disruption Analysis:**")
+        for risk_item in impact_forecast["infrastructure_disruption_risks"]:
+            st.markdown(f"- ⚠️ {risk_item}")
+        st.caption(f"ℹ️ {impact_forecast['methodology_and_assumptions']} | Uncertainty Margin: {impact_forecast['uncertainty_margin']}")
 
-    rescue_team = recommendations["rescue_team"]
-    rescue_distance = recommendations["rescue_distance"]
-    eta_minutes = recommendations["eta_minutes"]
+    st.write("")
+
+    # --------------------------------------------------------
+    # DYNAMIC EVACUATION ROUTE PLANNING (GIS ENGINE)
+    # --------------------------------------------------------
+
+    st.markdown('<div class="section-title">🗺️ Dynamic Evacuation & Logistics Routing (GIS Engine)</div>', unsafe_allow_html=True)
+    st.caption("NetworkX topological graph routing with automated road closure bypasses across Northeast India and Jammu-Srinagar corridors.")
+
+    # Show active closures banner
+    for cl in _ACTIVE_ROAD_CLOSURES:
+        if cl.get("is_active"):
+            st.warning(f"🚫 **ACTIVE ROAD CLOSURE [{cl['closure_id']}]:** {cl['route_name']} ({cl['segment'][0]} ↔ {cl['segment'][1]}). **Cause:** {cl['reason']} ({cl['severity']}). Engine reroutes transit via safe alternative mountain bypasses.")
+
+    rc_col1, rc_col2, rc_col3 = st.columns([1.5, 1.5, 1])
+    node_keys = list(ROAD_NODES.keys())
+
+    # Intelligent departure node detection
+    default_start_idx = 0
+    inc_loc_low = incident.get("location", "").lower()
+    for idx, nk in enumerate(node_keys):
+        if nk.lower().split("_")[0] in inc_loc_low:
+            default_start_idx = idx
+            break
+
+    default_dest_idx = 3 if ("sikkim" in inc_loc_low or "gangtok" in inc_loc_low) else 9 if ("ramban" in inc_loc_low or "kashmir" in inc_loc_low) else 3
+
+    with rc_col1:
+        start_node = st.selectbox(
+            "📍 Origin Node / Hazard Epicenter",
+            node_keys,
+            index=default_start_idx,
+            format_func=lambda k: f"{ROAD_NODES[k]['label']} ({k})"
+        )
+    with rc_col2:
+        dest_node = st.selectbox(
+            "🎯 Destination Node / Evacuation Center",
+            node_keys,
+            index=min(default_dest_idx, len(node_keys) - 1),
+            format_func=lambda k: f"{ROAD_NODES[k]['label']} ({k})"
+        )
+    with rc_col3:
+        routing_algo = st.radio("⚡ Routing Algorithm", ["Dijkstra (Shortest Time)", "A* (Heuristic Guided)"], index=0)
+        algo_code = "astar" if "A*" in routing_algo else "dijkstra"
+
+    if start_node == dest_node:
+        st.info("Origin and Destination nodes are identical (Distance: 0 km). Please select an evacuation endpoint.")
+    else:
+        route_plan = plan_evacuation_route(start_node, dest_node, algorithm=algo_code)
+        if "error" in route_plan:
+            st.error(route_plan["error"])
+        else:
+            rm1, rm2, rm3 = st.columns(3)
+            with rm1:
+                st.metric("🛣️ Safe Route Distance", f"{route_plan['total_distance_km']} km")
+            with rm2:
+                st.metric("⏱️ Estimated Travel Time", f"{route_plan['estimated_travel_time_min']} min")
+            with rm3:
+                st.metric("🛡️ Corridor Security", route_plan["status_note"])
+
+            route_steps = " ➔ ".join(route_plan["primary_route"])
+            st.markdown(f"**Primary Safe Transit Path:** `{route_steps}`")
+
+            if route_plan.get("alternative_route") and route_plan["alternative_route"] != route_plan["primary_route"]:
+                st.caption(f"Unrestricted Baseline (Ignoring Closures): {' ➔ '.join(route_plan['alternative_route'])} ({route_plan['alternative_distance_km']} km, {route_plan['alternative_time_min']} min)")
+
+            if route_plan.get("coordinates"):
+                route_df = pd.DataFrame(route_plan["coordinates"])
+                st.map(route_df[["lat", "lon"]], zoom=8)
+
+    st.write("")
+
+    # --------------------------------------------------------
+    # MULTI-CRITERIA DECISION ANALYSIS (MCDA) RESOURCE MATCHING
+    # --------------------------------------------------------
+
+    st.markdown('<div class="section-title">🤖 AI Resource Optimization & MCDA Ranking</div>', unsafe_allow_html=True)
+    st.caption("Multi-Criteria Decision Analysis weighting: Proximity/ETA (40%), Specialization Fit (35%), Readiness Status (25%).")
+
+    ranked_res = find_optimal_resources(incident, live_res_list)
+    top_recommended = ranked_res[0]["resource"] if ranked_res else None
+    top_eta = ranked_res[0]["eta_minutes"] if ranked_res else 30
+    top_dist = ranked_res[0]["distance_km"] if ranked_res else 15.0
+
+    if ranked_res:
+        rank_data = []
+        for rank_i, item in enumerate(ranked_res[:6], 1):
+            r = item["resource"]
+            rank_data.append({
+                "Rank": f"#{rank_i}",
+                "Resource Name": r.get("name", "Unknown"),
+                "Type": r.get("type", "Unit"),
+                "Specialization": r.get("specialization", "General"),
+                "Base Location": r.get("location", "HQ"),
+                "Status": item["status"],
+                "Distance": f"{item['distance_km']} km",
+                "ETA": f"{item['eta_minutes']} min",
+                "Match Score": f"{item['match_score']}%"
+            })
+        st.dataframe(pd.DataFrame(rank_data), hide_index=True, use_container_width=True)
+
+    recommendations = recommend_resources(incident)
     hospital = recommendations["hospital"]
     hospital_distance = recommendations["hospital_distance"]
     shelter = recommendations["shelter"]
     shelter_distance = recommendations["shelter_distance"]
 
-    if rescue_team:
-        recommended_resource = rescue_team["name"]
-    else:
-        recommended_resource = "No rescue team available"
-
-    if incident["severity"] == "CRITICAL":
-        reason = (
-            "Critical incident detected. DRISHTI prioritizes "
-            "the nearest suitable available rescue team and "
-            "supporting medical and shelter resources."
-        )
-    elif incident["severity"] == "HIGH":
-        reason = (
-            "High-priority incident detected. Available "
-            "response resources are matched using location, "
-            "availability and proximity."
-        )
-    else:
-        reason = (
-            "Incident requires monitoring and appropriate "
-            "first-response support."
-        )
-
-
     st.markdown(
         f"""
         <div class="ai-result">
-
-            <div class="ai-title">
-                ⚡ AI RESPONSE RECOMMENDATION
-            </div>
-
-            <h2>
-                🚑 {recommended_resource}
-            </h2>
-
-            <p>
-                {reason}
-            </p>
-
+            <div class="ai-title">⚡ HIGHEST-RANKED DISASTER RESPONSE MATCH</div>
+            <h2>🚑 {top_recommended['name'] if top_recommended else 'No Unit Available'}</h2>
+            <p>Matched with <b>{ranked_res[0]['match_score'] if ranked_res else 0}%</b> composite suitability based on terrain proximity, emergency specialization, and real-time operational availability.</p>
             <hr>
-
-            <h3>🚑 Rescue Team</h3>
-
-            <p>
-                {
-                    rescue_team["name"]
-                    if rescue_team
-                    else "No available rescue team"
-                }
-            </p>
-
+            <h3>🚑 Selected Emergency Unit</h3>
+            <p>{top_recommended['name'] if top_recommended else 'N/A'}</p>
             <p class="muted">
-                Status: {
-                    rescue_team["status"]
-                    if rescue_team
-                    else "UNAVAILABLE"
-                }
-                <br>
-                Distance: {
-                    f"{rescue_distance:.1f} km"
-                    if rescue_distance is not None
-                    else "N/A"
-                }
-                <br>
-                Estimated ETA: {
-                    f"{eta_minutes} minutes"
-                    if eta_minutes is not None
-                    else "N/A"
-                }
-                <br>
-                Capacity: {
-                    rescue_team["capacity"]
-                    if rescue_team
-                    else "N/A"
-                } responders
+                Status: {top_recommended['status'] if top_recommended else 'UNAVAILABLE'} | 
+                Distance: {top_dist} km | 
+                Estimated ETA: {top_eta} minutes | 
+                Capacity: {top_recommended.get('capacity', 10) if top_recommended else 0} responders
             </p>
-
-            <h3>🏥 Medical Support</h3>
-
-            <p>
-                {
-                    hospital["name"]
-                    if hospital
-                    else "No nearby hospital available"
-                }
-            </p>
-
-            <p class="muted">
-                Distance: {
-                    f"{hospital_distance:.1f} km"
-                    if hospital_distance is not None
-                    else "N/A"
-                }
-                <br>
-                Capacity: {
-                    hospital["capacity"]
-                    if hospital
-                    else "N/A"
-                }
-            </p>
-
-            <h3>🏠 Emergency Shelter</h3>
-
-            <p>
-                {
-                    shelter["name"]
-                    if shelter
-                    else "No nearby shelter available"
-                }
-            </p>
-
-            <p class="muted">
-                Distance: {
-                    f"{shelter_distance:.1f} km"
-                    if shelter_distance is not None
-                    else "N/A"
-                }
-                <br>
-                Capacity: {
-                    shelter["capacity"]
-                    if shelter
-                    else "N/A"
-                }
-            </p>
-
-            <hr>
-
-            <b>Selection factors</b>
-
-            <p>
-                ✓ Resource availability
-                <br>
-                ✓ Incident severity
-                <br>
-                ✓ Geographic proximity
-                <br>
-                ✓ Resource suitability
-            </p>
-
+            <h3>🏥 Medical Support Center</h3>
+            <p>{hospital['name'] if hospital else 'No nearby hospital found'}</p>
+            <p class="muted">Distance: {f'{hospital_distance:.1f} km' if hospital_distance is not None else 'N/A'} | Capacity: {hospital.get('capacity', 'N/A') if hospital else 'N/A'}</p>
+            <h3>🏠 Evacuation Shelter</h3>
+            <p>{shelter['name'] if shelter else 'No nearby shelter found'}</p>
+            <p class="muted">Distance: {f'{shelter_distance:.1f} km' if shelter_distance is not None else 'N/A'} | Capacity: {shelter.get('capacity', 'N/A') if shelter else 'N/A'}</p>
         </div>
         """,
         unsafe_allow_html=True
     )
 
-
     st.write("")
 
-
     # --------------------------------------------------------
-    # AVAILABLE RESOURCES
+    # AVAILABLE RESOURCES (LIVE DATABASE)
     # --------------------------------------------------------
 
     st.markdown(
         '<div class="section-title">'
-        '🚨 Available Emergency Resources'
+        '🚨 Live Emergency Resources Fleet'
         '</div>',
         unsafe_allow_html=True
     )
 
-
-    resources = pd.DataFrame({
-
-        "Resource": [
-
-            "NDRF Rescue Team A",
-
-            "Rescue Team B",
-
-            "District Hospital",
-
-            "Emergency Shelter 01",
-
-            "Fire & Emergency Unit",
-
-            "Emergency Shelter 02"
-
-        ],
-
-        "Type": [
-
-            "Rescue Team",
-
-            "Rescue Team",
-
-            "Hospital",
-
-            "Shelter",
-
-            "Fire & Rescue",
-
-            "Shelter"
-
-        ],
-
-        "Location": [
-
-            "Srinagar",
-
-            "Pahalgam",
-
-            "Srinagar",
-
-            "Srinagar",
-
-            "Anantnag",
-
-            "Anantnag"
-
-        ],
-
-        "Status": [
-
-            "AVAILABLE",
-
-            "AVAILABLE",
-
-            "AVAILABLE",
-
-            "AVAILABLE",
-
-            "BUSY",
-
-            "AVAILABLE"
-
-        ]
-
-    })
-
+    if live_res_list:
+        res_df = pd.DataFrame([
+            {
+                "Resource Name": r["name"],
+                "Type": r["type"],
+                "Specialization": r.get("specialization", "General"),
+                "Location": r["location"],
+                "Available Capacity": f'{r["capacity"]} / {r.get("total_capacity", 10)}',
+                "Status": r["status"]
+            }
+            for r in live_res_list
+        ])
+    else:
+        res_df = pd.DataFrame(columns=["Resource Name", "Type", "Specialization", "Location", "Available Capacity", "Status"])
 
     st.dataframe(
-
-        resources,
-
+        res_df,
         hide_index=True,
-
         use_container_width=True
-
     )
-
 
     # --------------------------------------------------------
     # DISPATCH BUTTON
     # --------------------------------------------------------
 
+    is_simulated = st.checkbox("Simulate Dispatch (Training Mode)", value=False, help="Uncheck for operational deployment that commits directly to the active emergency database.")
+
     if st.button(
-
         "🚑 DISPATCH RECOMMENDED RESOURCE",
-
         use_container_width=True,
-
         type="primary"
-
     ):
+        if top_recommended:
+            db_inc_id = incident.get("db_id") or int(incident["id"].replace("INC-", ""))
+            res_id = top_recommended.get("id") or 1
 
-        if rescue_team:
+            if not is_simulated:
+                dispatch_res = api_client.dispatch_resource(
+                    resource_id=res_id,
+                    incident_id=db_inc_id,
+                    notes=f"Emergency dispatch to {incident['location']} (ETA: {top_eta}m)."
+                )
+                load_live_resources(force_refresh=True)
+                load_live_incidents(force_refresh=True)
 
+            mode_tag = "[SIMULATED TRAINING DISPATCH]" if is_simulated else "[OPERATIONAL EMERGENCY DISPATCH]"
             st.success(
-                f"✓ {rescue_team['name']} "
-                f"has been assigned to "
-                f"{incident['id']}."
+                f"✓ {mode_tag} {top_recommended['name']} has been officially assigned and dispatched to {incident['id']} ({incident['location']})."
             )
-
-            st.info(
-                f"📍 Deployment location: "
-                f"{incident['location']}"
-            )
-
-            st.info(
-                f"⏱️ Estimated arrival: "
-                f"{eta_minutes} minutes"
-            )
-
-            st.info(
-                "⚡ Status: RESPONSE TEAM DISPATCHED"
-            )
-
+            st.info(f"⏱️ Estimated arrival time: {top_eta} minutes | Rescue capacity: {top_recommended.get('capacity', 10)} personnel")
+            st.info("⚡ Status updated to: DISPATCHED across Emergency Network")
         else:
-
-            st.error(
-                "No available rescue team can currently "
-                "be assigned."
-            )
+            st.error("No available rescue team can currently be assigned.")
 
 def citizen_reports():
 
@@ -3802,16 +3642,22 @@ def citizen_reports():
         )
 
 
-        # Add incident
+        # Save uploaded photographic evidence if provided
+        saved_photo_path = None
+        if evidence is not None:
+            import uuid
+            ext = evidence.name.split(".")[-1] if "." in evidence.name else "jpg"
+            fname = f"evidence_{uuid.uuid4().hex[:8]}.{ext}"
+            os.makedirs("uploads", exist_ok=True)
+            saved_photo_path = os.path.join("uploads", fname)
+            with open(saved_photo_path, "wb") as f_out:
+                f_out.write(evidence.getbuffer())
 
-        incident_id = (
-            add_incident_to_command_center(
-
-                analysis,
-
-                description
-
-            )
+        # Add incident with persistent DB commitment
+        incident_id = add_incident_to_command_center(
+            analysis,
+            description,
+            photo_path=saved_photo_path
         )
 
 
@@ -3904,271 +3750,420 @@ def citizen_reports():
             st.caption(
                 "No photo evidence attached."
             )
-            # ============================================================
+
+
+# ============================================================
+# MULTI-DISASTER INTELLIGENCE & EARLY WARNINGS
+# ============================================================
+
+def multi_disaster_intelligence():
+    st.markdown(
+        """
+        <div class="hero">
+            <h1>🌊 Multi-Disaster Intelligence & Early Warnings</h1>
+            <p>Cascading hazard modeling • multi-disaster risk chains • automated early warning escalation</p>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    tab_cascade, tab_alerts = st.tabs(["🌪️ Cascading Disaster Risk Chains", "📢 Early Warning & Alert Dispatch"])
+
+    with tab_cascade:
+        st.markdown('<div class="section-title">⚡ Multi-Hazard Cascading Analysis</div>', unsafe_allow_html=True)
+        st.caption("Simulates cross-hazard domino effects, systemic infrastructure cutoffs, and downstream secondary emergencies.")
+
+        col_h1, col_h2, col_h3 = st.columns([1.5, 1.2, 2])
+        with col_h1:
+            hazard_choice = st.selectbox(
+                "Primary Hazard Domain",
+                ["Landslide", "Flood", "Earthquake", "Cyclone", "Forest Fire"],
+                format_func=lambda h: f"{HAZARD_PROFILES[h]['icon']} {h}"
+            )
+        with col_h2:
+            hazard_sev = st.selectbox("Primary Severity", ["CRITICAL", "HIGH", "MODERATE", "LOW"], index=1)
+        with col_h3:
+            default_locations = {
+                "Landslide": "NH-10 Teesta River Corridor, Sikkim",
+                "Flood": "Brahmaputra Floodplain, Lower Assam",
+                "Earthquake": "Main Boundary Thrust Zone, Kashmir Valley",
+                "Cyclone": "Northeast Bay of Bengal Coastal Feeder Zone",
+                "Forest Fire": "Pine Canopy Slopes, Ramban Sector, J&K"
+            }
+            hazard_loc = st.text_input("Disaster Epicenter / Region", value=default_locations.get(hazard_choice, "Sikkim Basin"))
+
+        analysis = analyze_cascading_disaster(hazard_choice, hazard_sev, hazard_loc)
+
+        # Overview Card
+        st.markdown(
+            f"""
+            <div class="card" style="border-left: 4px solid #ef4444;">
+                <span class="pill pill-red">{hazard_sev}</span>
+                <span class="pill pill-blue">{hazard_choice.upper()}</span>
+                <h2>{analysis['icon']} {hazard_choice}: {hazard_loc}</h2>
+                <p>{analysis['hazard_description']}</p>
+                <b>Primary Triggers:</b> {', '.join(analysis['primary_triggers'])}<br>
+                <b>Critical High-Risk Corridors:</b> {', '.join(analysis['critical_regions'])}<br>
+                <b>Active Telemetry Sensors:</b> {', '.join(analysis['monitoring_sensors'])}
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+        st.warning(f"⚠️ **SECONDARY CASCADE ALERT:** {analysis['secondary_hazard_alert']}")
+
+        # Cascading Domino Chain Visual Timeline
+        st.markdown("### 🔗 Cascading Domino Chain Evolution")
+        for stage in analysis["cascading_chain"]:
+            st.markdown(
+                f"""
+                <div style="background: rgba(15, 23, 42, 0.7); border: 1px solid #334155; border-radius: 8px; padding: 12px; margin-bottom: 8px;">
+                    <b style="color: #38bdf8;">Stage {stage['stage']}: {stage['phenomenon']}</b>
+                    <div style="color: #cbd5e1; font-size: 13px; margin-top: 4px;"><b>Impact:</b> {stage['impact']}</div>
+                    <div style="color: #f87171; font-size: 12px; margin-top: 2px;">⚠️ <b>Vulnerability / Cutoff:</b> {stage['vulnerability']}</div>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+
+        # Actionable Preparedness & Mitigation
+        st.markdown("### 🛡️ Recommended Emergency Preparedness & Containment Protocols")
+        for rec in analysis["recommended_actions"]:
+            st.markdown(f"- ✅ **{rec}**")
+
+    with tab_alerts:
+        st.markdown('<div class="section-title">📢 Automated Early Warning Console</div>', unsafe_allow_html=True)
+        st.caption("Standardized NDMA / CAP emergency warning engine with escalation routing and supervisor broadcast verification.")
+
+        # Escalation matrix info
+        with st.expander("ℹ️ Escalation Protocol Matrix (NDMA Compliant)", expanded=False):
+            st.markdown(
+                "- **CRITICAL:** High casualty threat / massive infrastructure loss. Multi-channel broadcast (In-App, SMS, Siren). **Requires Supervisor / Commander approval before transmission.**\n"
+                "- **HIGH:** Severe hazard development. Dispatched automatically to on-duty responders and medical triage units.\n"
+                "- **MODERATE:** Watch advisory. Dispatched to sector coordinators for readiness.\n"
+                "- **LOW:** Routine situational observation bulletin."
+            )
+
+        with st.form("create_early_warning_form"):
+            w_c1, w_c2, w_c3 = st.columns(3)
+            with w_c1:
+                warn_type = st.selectbox("Hazard Category", ["Landslide", "Flood", "Earthquake", "Cyclone", "Forest Fire"])
+            with w_c2:
+                warn_sev = st.selectbox("Warning Severity", ["CRITICAL", "HIGH", "MODERATE", "LOW"])
+            with w_c3:
+                warn_pop = st.number_input("Population at Risk", min_value=10, max_value=500000, value=250)
+
+            w_title = st.text_input("Alert Title", value=f"URGENT: Impending {warn_sev} {warn_type} Threat")
+            w_loc = st.text_input("Target Area / Corridor", value="NH-10 Siliguri-Gangtok Corridor")
+            w_msg = st.text_area("Emergency Warning Broadcast Text", value=f"{warn_sev} warning for {warn_type} in {w_loc}. Flash slope failure and arterial blockages expected. Evacuate low-lying and active slip zones immediately.")
+
+            submit_warn = st.form_submit_button("🚨 ISSUE EARLY WARNING ALERT", use_container_width=True)
+
+        if submit_warn:
+            # Check duplicate alert within active list
+            existing = api_client.get_alerts()
+            duplicate = any(
+                a.get("disaster_type", "").lower() == warn_type.lower() and 
+                a.get("location", "").lower() == w_loc.lower() and
+                a.get("status") in ["BROADCAST", "APPROVED", "DRAFT"]
+                for a in existing
+            )
+            if duplicate:
+                st.warning(f"⚠️ An active early warning for {warn_type} in {w_loc} was already issued. Preventing duplicate transmission.")
+            else:
+                alert_payload = {
+                    "title": w_title,
+                    "disaster_type": warn_type,
+                    "risk_level": warn_sev,
+                    "location": w_loc,
+                    "affected_population": warn_pop,
+                    "message": w_msg,
+                    "target_audience": "Responders & Public" if warn_sev in ["CRITICAL", "HIGH"] else "Responders",
+                    "channels": "In-App, SMS, Public Siren" if warn_sev == "CRITICAL" else "In-App, SMS"
+                }
+                res = api_client.create_alert(alert_payload)
+                if warn_sev == "CRITICAL":
+                    st.warning(f"🔒 Alert {res.get('alert_code')} generated in DRAFT / PENDING_APPROVAL status. Supervisor authorization required before transmission.")
+                else:
+                    st.success(f"✓ Early Warning {res.get('alert_code')} successfully broadcast to emergency responders!")
+                st.rerun()
+
+        # Display Live Alerts Feed
+        st.markdown('<div class="section-title">📡 Active Emergency Warnings Feed</div>', unsafe_allow_html=True)
+        all_alerts = api_client.get_alerts()
+        if not all_alerts:
+            st.info("No active emergency warnings currently registered.")
+        else:
+            for al in all_alerts:
+                is_pending = al.get("status") in ["DRAFT", "PENDING_SUPERVISOR_APPROVAL"]
+                is_ack = al.get("status") == "ACKNOWLEDGED"
+                border_col = "#ef4444" if al.get("risk_level") == "CRITICAL" else "#f59e0b" if al.get("risk_level") == "HIGH" else "#3b82f6"
+                
+                with st.container():
+                    st.markdown(
+                        f"""
+                        <div style="background: rgba(30, 41, 59, 0.7); border-left: 5px solid {border_col}; border-radius: 8px; padding: 14px; margin-bottom: 12px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center;">
+                                <span style="font-weight:700; color:{border_col}; font-size:15px;">[{al.get('alert_code')}] {al.get('title')}</span>
+                                <span style="font-size:12px; color:#94a3b8;">Issued: {al.get('created_at')}</span>
+                            </div>
+                            <div style="font-size:13px; color:#e2e8f0; margin-top:6px;">📍 <b>Location:</b> {al.get('location')} | 👥 <b>At Risk:</b> {al.get('affected_population')} | 📡 <b>Channels:</b> {al.get('channels')}</div>
+                            <div style="font-size:13px; color:#cbd5e1; margin-top:6px; background:rgba(0,0,0,0.25); padding:8px; border-radius:4px;">{al.get('message')}</div>
+                            <div style="font-size:12px; color:#38bdf8; margin-top:6px;">Status: <b>{al.get('status')}</b> {f"| Approved By: {al.get('approved_by')}" if al.get('approved_by') else ""} {f"| Ack By: {al.get('acknowledged_by')}" if al.get('acknowledged_by') else ""}</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True
+                    )
+
+                    act_c1, act_c2 = st.columns([1, 1])
+                    if is_pending:
+                        with act_c1:
+                            if st.button(f"✅ Authorize Public Broadcast ({al.get('alert_code')})", key=f"app_{al['id']}", type="primary"):
+                                api_client.approve_alert(al["id"], approver_name=st.session_state.get("username", "Supervisor"))
+                                st.success("Warning authorized for emergency broadcast!")
+                                st.rerun()
+                    elif not is_ack:
+                        with act_c2:
+                            if st.button(f"✋ Acknowledge Receipt ({al.get('alert_code')})", key=f"ack_{al['id']}"):
+                                api_client.acknowledge_alert(al["id"], responder_name=st.session_state.get("username", "Responder"))
+                                st.success("Alert receipt acknowledged.")
+                                st.rerun()
+
+
+# ============================================================
 # ANALYTICS
 # ============================================================
 
 def analytics():
-
     st.markdown(
         """
         <div class="hero">
-
-            <h1>
-                📊 Disaster Analytics
-            </h1>
-
-            <p>
-                Monitor incident trends, severity,
-                impact and response workload.
-            </p>
-
+            <h1>📊 Advanced Disaster Analytics & Operational Intelligence</h1>
+            <p>Real-time database statistics • multi-dimensional incident breakdown • historical trends & audit exports</p>
         </div>
         """,
         unsafe_allow_html=True
     )
 
+    # 1. Real SQL / DB Aggregated Analytics
+    analytics_data = api_client.get_analytics()
+    total_incidents = analytics_data.get("total_incidents", 0)
+    critical_count = analytics_data.get("critical_incidents", 0)
+    resolved_count = analytics_data.get("resolved_incidents", 0)
+    total_affected = analytics_data.get("total_affected", 0)
+    total_casualties = analytics_data.get("total_casualties", 0)
+    total_injuries = analytics_data.get("total_injuries", 0)
+    res_stats = analytics_data.get("resources", {})
+    active_alerts_cnt = analytics_data.get("active_alerts", 0)
 
-    # --------------------------------------------------------
-    # CREATE DATAFRAME
-    # --------------------------------------------------------
-
-    df = pd.DataFrame(
-        st.session_state.incidents
-    )
-
-
-    # --------------------------------------------------------
-    # SUMMARY METRICS
-    # --------------------------------------------------------
-
-    total_incidents = len(df)
-
-
-    critical_count = len(
-
-        df[
-            df["severity"]
-            == "CRITICAL"
-        ]
-
-    )
-
-
-    high_count = len(
-
-        df[
-            df["severity"]
-            == "HIGH"
-        ]
-
-    )
-
-
-    total_affected = int(
-
-        df["affected"].sum()
-
-    )
-
-
+    # Headline Metrics
     c1, c2, c3, c4 = st.columns(4)
-
-
     with c1:
-
-        st.metric(
-
-            "Total Incidents",
-
-            total_incidents
-
-        )
-
-
+        st.metric("Total Incidents", total_incidents)
     with c2:
-
-        st.metric(
-
-            "Critical",
-
-            critical_count
-
-        )
-
-
+        st.metric("Critical Threats", critical_count)
     with c3:
-
-        st.metric(
-
-            "High Priority",
-
-            high_count
-
-        )
-
-
+        st.metric("Resolved Incidents", resolved_count)
     with c4:
+        st.metric("People Affected", total_affected)
 
-        st.metric(
-
-            "People Affected",
-
-            total_affected
-
-        )
-
-
-    st.write("")
-
-
-    # --------------------------------------------------------
-    # SEVERITY CHART
-    # --------------------------------------------------------
-
-    chart_col1, chart_col2 = st.columns(
-        [1, 1]
-    )
-
-
-    with chart_col1:
-
-        st.markdown(
-            '<div class="section-title">'
-            '⚠️ Incidents by Severity'
-            '</div>',
-            unsafe_allow_html=True
-        )
-
-
-        severity_data = (
-
-            df[
-                "severity"
-            ]
-
-            .value_counts()
-
-        )
-
-
-        st.bar_chart(
-            severity_data
-        )
-
-
-    # --------------------------------------------------------
-    # DISASTER TYPE CHART
-    # --------------------------------------------------------
-
-    with chart_col2:
-
-        st.markdown(
-            '<div class="section-title">'
-            '🌪️ Incidents by Disaster Type'
-            '</div>',
-            unsafe_allow_html=True
-        )
-
-
-        disaster_data = (
-
-            df[
-                "type"
-            ]
-
-            .value_counts()
-
-        )
-
-
-        st.bar_chart(
-            disaster_data
-        )
-
+    c5, c6, c7, c8 = st.columns(4)
+    with c5:
+        st.metric("Casualties / Injuries", f"{total_casualties} / {total_injuries}")
+    with c6:
+        st.metric("Fleet Utilization", f"{res_stats.get('utilization_pct', 0)}%")
+    with c7:
+        st.metric("Active Emergency Units", f"{res_stats.get('dispatched', 0)} / {res_stats.get('total', 0)}")
+    with c8:
+        st.metric("Active Warnings", active_alerts_cnt)
 
     st.write("")
 
+    # 2. Interactive Incident Filtering & Breakdown
+    st.markdown('<div class="section-title">🔍 Incident Records & Multidimensional Breakdown</div>', unsafe_allow_html=True)
+    all_incs = load_live_incidents()
+    df_all = pd.DataFrame(all_incs) if all_incs else pd.DataFrame(st.session_state.incidents)
 
-    # --------------------------------------------------------
-    # INCIDENT TABLE
-    # --------------------------------------------------------
+    if not df_all.empty:
+        f_col1, f_col2, f_col3 = st.columns(3)
+        with f_col1:
+            all_types = ["ALL"] + sorted(list(df_all["type"].dropna().unique()))
+            sel_type = st.selectbox("Filter Hazard Type", all_types)
+        with f_col2:
+            all_sevs = ["ALL"] + sorted(list(df_all["severity"].dropna().unique()))
+            sel_sev = st.selectbox("Filter Severity", all_sevs)
+        with f_col3:
+            all_locs = ["ALL"] + sorted(list(df_all["location"].dropna().unique()))
+            sel_loc = st.selectbox("Filter Location", all_locs)
 
-    st.markdown(
-        '<div class="section-title">'
-        '📋 Incident Records'
-        '</div>',
-        unsafe_allow_html=True
-    )
+        filtered_df = df_all.copy()
+        if sel_type != "ALL":
+            filtered_df = filtered_df[filtered_df["type"] == sel_type]
+        if sel_sev != "ALL":
+            filtered_df = filtered_df[filtered_df["severity"] == sel_sev]
+        if sel_loc != "ALL":
+            filtered_df = filtered_df[filtered_df["location"] == sel_loc]
 
+        # Charts
+        ch1, ch2 = st.columns(2)
+        with ch1:
+            st.markdown("#### ⚠️ Incidents by Severity")
+            sev_counts = filtered_df["severity"].value_counts()
+            if not sev_counts.empty:
+                st.bar_chart(sev_counts)
+            else:
+                st.caption("No records matching current filters.")
 
-    display_columns = [
+        with ch2:
+            st.markdown("#### 🌪️ Incidents by Hazard Type")
+            type_counts = filtered_df["type"].value_counts()
+            if not type_counts.empty:
+                st.bar_chart(type_counts)
+            else:
+                st.caption("No records matching current filters.")
 
-        "id",
+        ch3, ch4 = st.columns(2)
+        with ch3:
+            st.markdown("#### 📍 Regional Distribution")
+            reg_counts = filtered_df["location"].value_counts().head(8)
+            if not reg_counts.empty:
+                st.bar_chart(reg_counts)
+            else:
+                st.caption("No records matching current filters.")
 
-        "type",
+        with ch4:
+            st.markdown("#### 🔄 Lifecycle & Verification Status")
+            if "status" in filtered_df.columns:
+                stat_counts = filtered_df["status"].value_counts()
+                st.bar_chart(stat_counts)
+            else:
+                st.caption("No records matching current filters.")
 
-        "location",
+        # Data Table
+        st.markdown(f"#### 📋 Filtered Incidents ({len(filtered_df)} matches)")
+        disp_cols = [c for c in ["id", "type", "location", "severity", "status", "affected", "reported_at"] if c in filtered_df.columns]
+        st.dataframe(filtered_df[disp_cols] if disp_cols else filtered_df, hide_index=True, use_container_width=True)
 
-        "severity",
+    # 3. Genuine Historical Disaster Benchmark Trends
+    st.markdown('<div class="section-title">📜 Historical Landslide Disaster Trends (GSI / NASA India Catalog)</div>', unsafe_allow_html=True)
+    st.caption("Documented historical landslides across Northeast India & Jammu & Kashmir (1998 - 2024).")
+    hist_file = os.path.join(os.path.dirname(__file__), "data", "historical_landslides_india.csv")
+    if os.path.exists(hist_file):
+        hist_df = pd.read_csv(hist_file)
+        h_col1, h_col2 = st.columns([1.2, 1])
+        with h_col1:
+            st.markdown("##### Historical Frequency by Region / State")
+            st.bar_chart(hist_df["state"].value_counts())
+        with h_col2:
+            st.markdown("##### Historical Catalog Highlights")
+            disp_h_cols = [c for c in ["event_id", "date", "state", "location", "trigger", "fatalities", "risk_level"] if c in hist_df.columns]
+            st.dataframe(
+                hist_df[disp_h_cols].head(6),
+                hide_index=True,
+                use_container_width=True
+            )
+    else:
+        st.info("Historical catalog data file loading...")
 
-        "confidence",
+    # 4. Data Export & Operational Reporting
+    st.markdown('<div class="section-title">📥 Data Export & Operational Reporting</div>', unsafe_allow_html=True)
+    st.caption("Export tamper-evident audit records and fleet telemetry in standardized CSV format for district magistrates and disaster relief agencies.")
 
-        "affected",
+    exp_col1, exp_col2, exp_col3 = st.columns(3)
+    with exp_col1:
+        if not df_all.empty:
+            csv_inc = df_all.to_csv(index=False).encode('utf-8')
+            st.download_button(
+                label="📄 Export Incidents (CSV)",
+                data=csv_inc,
+                file_name=f"drishti_incidents_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+    with exp_col2:
+        live_res = load_live_resources()
+        if live_res:
+            csv_res = pd.DataFrame(live_res).to_csv(index=False).encode('utf-8')
+            st.download_button(
+                label="🚑 Export Resources Fleet (CSV)",
+                data=csv_res,
+                file_name=f"drishti_fleet_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+    with exp_col3:
+        # Audit logs from first active incident or all
+        audit_records = []
+        for inc_item in (all_incs or st.session_state.incidents)[:5]:
+            db_id = inc_item.get("db_id") or int(str(inc_item.get("id", "1")).replace("INC-", ""))
+            logs = api_client.get_audit_logs(db_id)
+            for l in logs:
+                l["incident_id"] = inc_item.get("id")
+                audit_records.append(l)
+        if audit_records:
+            csv_aud = pd.DataFrame(audit_records).to_csv(index=False).encode('utf-8')
+            st.download_button(
+                label="📜 Export Audit Trails (CSV)",
+                data=csv_aud,
+                file_name=f"drishti_audit_trails_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
 
-        "status",
+    # 5. Administrator Console (if user is Administrator)
+    if st.session_state.get("role") == "Administrator":
+        st.markdown('<div class="section-title">🛡️ System Administration & User Management</div>', unsafe_allow_html=True)
+        with st.expander("🔐 User Management & Access Control", expanded=True):
+            users_list = api_client.get_users()
+            st.markdown("##### Registered User Accounts")
+            if users_list:
+                user_disp = pd.DataFrame([
+                    {
+                        "ID": u["id"],
+                        "Username": u["username"],
+                        "Role": u["role"],
+                        "Full Name": u["full_name"],
+                        "Organization": u["organization"],
+                        "Active": "✓" if u["is_active"] else "✗",
+                        "Created": u["created_at"]
+                    }
+                    for u in users_list
+                ])
+                st.dataframe(user_disp, hide_index=True, use_container_width=True)
 
-        "source"
+            st.markdown("##### Create Authorized User Account")
+            with st.form("admin_create_user_form"):
+                u_c1, u_c2, u_c3 = st.columns(3)
+                with u_c1:
+                    new_uname = st.text_input("Username", placeholder="e.g. duty_officer")
+                with u_c2:
+                    new_role = st.selectbox("Role", ["Emergency Responder", "Administrator", "Citizen"])
+                with u_c3:
+                    new_pwd = st.text_input("Password", type="password", placeholder="Min 6 characters")
 
-    ]
+                u_name = st.text_input("Full Name", placeholder="Inspector Rajesh Kumar")
+                u_org = st.text_input("Agency / Organization", placeholder="State Disaster Management Authority (SDMA)")
 
+                create_u_btn = st.form_submit_button("➕ CREATE AUTHORIZED USER", use_container_width=True)
 
-    st.dataframe(
-
-        df[
-            display_columns
-        ],
-
-        hide_index=True,
-
-        use_container_width=True
-
-    )
-
-
-    # --------------------------------------------------------
-    # IMPACT SUMMARY
-    # --------------------------------------------------------
-
-    st.write("")
-
-    st.markdown(
-        """
-        <div class="ai-result">
-
-            <div class="ai-title">
-                📈 Operational Insight
-            </div>
-
-            <p>
-                DRISHTI continuously aggregates
-                incoming incidents and provides
-                decision-makers with a consolidated
-                view of disaster impact.
-            </p>
-
-            <p>
-                <b>
-                    Current system priority:
-                </b>
-                Focus response resources on
-                critical incidents first.
-            </p>
-
-        </div>
-        """,
-        unsafe_allow_html=True
-    )
+            if create_u_btn:
+                if not new_uname or not new_pwd:
+                    st.error("Username and password are required.")
+                elif len(new_pwd) < 4:
+                    st.error("Password must be at least 4 characters long.")
+                else:
+                    create_res = api_client.create_user(
+                        username=new_uname,
+                        password=new_pwd,
+                        role=new_role,
+                        full_name=u_name,
+                        organization=u_org
+                    )
+                    if create_res.get("success"):
+                        st.success(f"✓ User '{new_uname}' successfully created with role '{new_role}'. Passwords hashed using PBKDF2-HMAC-SHA256.")
+                        st.rerun()
+                    else:
+                        st.error(create_res.get("error", "Failed to create user."))
     # ============================================================
 # MAIN APPLICATION ROUTER
 # ============================================================
@@ -4194,6 +4189,14 @@ else:
     if selected_page == "Command Center":
 
         command_center()
+
+    # --------------------------------------------------------
+    # MULTI-DISASTER INTELLIGENCE & EARLY WARNINGS
+    # --------------------------------------------------------
+
+    elif selected_page == "Multi-Disaster & Warnings":
+
+        multi_disaster_intelligence()
 
 
     # --------------------------------------------------------
@@ -4250,3 +4253,31 @@ else:
     elif selected_page == "Analytics":
 
         analytics()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+        

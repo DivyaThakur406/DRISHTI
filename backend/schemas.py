@@ -1,40 +1,269 @@
-from pydantic import BaseModel
-from typing import Optional
+from datetime import datetime
+from typing import Optional, List
+from pydantic import BaseModel, Field
 
 
+# -------------------------------------------------------------
+# User & Auth Schemas
+# -------------------------------------------------------------
 class UserCreate(BaseModel):
+    username: str = Field(..., min_length=3, max_length=50)
+    password: str = Field(..., min_length=4)
+    role: str = Field(..., description="Administrator, Emergency Responder, or Citizen")
+    full_name: Optional[str] = ""
+    email: Optional[str] = ""
+    organization: Optional[str] = ""
+
+
+class UserLogin(BaseModel):
     username: str
     password: str
+    role: Optional[str] = None
+
+
+class UserResponse(BaseModel):
+    id: int
+    username: str
     role: str
+    full_name: str
+    email: str
+    organization: str
+    is_active: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
 
 
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserResponse
+
+
+# -------------------------------------------------------------
+# Resource Schemas
+# -------------------------------------------------------------
+class ResourceCreate(BaseModel):
+    resource_code: Optional[str] = None
+    name: str
+    resource_type: str
+    specialization: Optional[str] = "General Disaster Response"
+    location: str
+    latitude: float
+    longitude: float
+    total_capacity: int = 10
+    available_capacity: Optional[int] = None
+    status: str = "AVAILABLE"
+    contact_person: Optional[str] = ""
+    contact_phone: Optional[str] = ""
+
+
+class ResourceUpdate(BaseModel):
+    name: Optional[str] = None
+    resource_type: Optional[str] = None
+    specialization: Optional[str] = None
+    location: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    total_capacity: Optional[int] = None
+    available_capacity: Optional[int] = None
+    status: Optional[str] = None
+    contact_person: Optional[str] = None
+    contact_phone: Optional[str] = None
+    assigned_incident_id: Optional[int] = None
+
+
+class ResourceResponse(BaseModel):
+    id: int
+    resource_code: str
+    name: str
+    resource_type: str
+    specialization: str
+    location: str
+    latitude: float
+    longitude: float
+    total_capacity: int
+    available_capacity: int
+    status: str
+    contact_person: str
+    contact_phone: str
+    assigned_incident_id: Optional[int] = None
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ResourceDispatchAction(BaseModel):
+    incident_id: int
+    notes: Optional[str] = "Dispatched via Emergency Command System"
+    assigned_capacity: Optional[int] = 1
+
+
+# -------------------------------------------------------------
+# Incident Schemas
+# -------------------------------------------------------------
 class IncidentCreate(BaseModel):
     title: str
     description: str
     disaster_type: str
     location: str
-    severity: str
-    affected_people: int = 0
+    latitude: Optional[float] = 0.0
+    longitude: Optional[float] = 0.0
+    severity: Optional[str] = "MODERATE"
+    priority: Optional[str] = "Normal"
+    affected_people: Optional[int] = 0
+    casualties: Optional[int] = 0
+    injuries: Optional[int] = 0
+    infrastructure_damage: Optional[str] = ""
+    emergency_needs: Optional[str] = ""
+    source: Optional[str] = "AI Incident Analyzer"
+    reporter_name: Optional[str] = "Anonymous"
+    reporter_contact: Optional[str] = ""
+    photo_path: Optional[str] = None
 
 
-class IncidentResponse(IncidentCreate):
+class IncidentUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    disaster_type: Optional[str] = None
+    location: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    severity: Optional[str] = None
+    priority: Optional[str] = None
+    status: Optional[str] = None
+    affected_people: Optional[int] = None
+    casualties: Optional[int] = None
+    injuries: Optional[int] = None
+    infrastructure_damage: Optional[str] = None
+    emergency_needs: Optional[str] = None
+    verification_status: Optional[str] = None
+    verification_confidence: Optional[float] = None
+    assigned_resource_id: Optional[int] = None
+    action_notes: Optional[str] = None
+    actor_name: Optional[str] = "User"
+
+
+class IncidentAuditLogResponse(BaseModel):
     id: int
-    status: str
+    incident_id: int
+    action: str
+    old_status: str
+    new_status: str
+    actor_name: str
+    notes: str
+    timestamp: datetime
 
     class Config:
         from_attributes = True
 
 
-class ResourceCreate(BaseModel):
-    name: str
-    resource_type: str
+class IncidentResponse(BaseModel):
+    id: int
+    incident_code: str
+    title: str
+    description: str
+    disaster_type: str
     location: str
-    quantity: int = 0
-    status: str = "Available"
-
-
-class ResourceResponse(ResourceCreate):
-    id: int
+    latitude: float
+    longitude: float
+    severity: str
+    priority: str
+    status: str
+    affected_people: int
+    casualties: int
+    injuries: int
+    infrastructure_damage: str
+    emergency_needs: str
+    source: str
+    reporter_name: str
+    reporter_contact: str
+    photo_path: Optional[str] = None
+    verification_status: str
+    verification_confidence: float
+    evidence_count: int
+    assigned_resource_id: Optional[int] = None
+    created_at: datetime
+    updated_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class IncidentDetailResponse(IncidentResponse):
+    assigned_resource: Optional[ResourceResponse] = None
+    audit_logs: List[IncidentAuditLogResponse] = []
+
+
+# -------------------------------------------------------------
+# Verification Action Schemas
+# -------------------------------------------------------------
+class VerificationAction(BaseModel):
+    new_status: str = Field(..., description="VERIFIED, CORROBORATED, DUPLICATE, CONFLICTING, REJECTED, PENDING")
+    verifier_name: str
+    notes: Optional[str] = ""
+    confidence_delta: Optional[float] = 0.0
+
+
+# -------------------------------------------------------------
+# Early Warning Alert Schemas
+# -------------------------------------------------------------
+class EarlyWarningAlertCreate(BaseModel):
+    title: str
+    disaster_type: str
+    risk_level: str
+    location: str
+    latitude: float = 0.0
+    longitude: float = 0.0
+    affected_population: int = 0
+    message: str
+    target_audience: Optional[str] = "Emergency Responders"
+    channels: Optional[str] = "In-App Notification"
+
+
+class EarlyWarningAlertResponse(BaseModel):
+    id: int
+    alert_code: str
+    title: str
+    disaster_type: str
+    risk_level: str
+    location: str
+    latitude: float
+    longitude: float
+    affected_population: int
+    message: str
+    target_audience: str
+    channels: str
+    status: str
+    approved_by: Optional[str] = None
+    acknowledged_by: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# -------------------------------------------------------------
+# Risk Prediction Schemas
+# -------------------------------------------------------------
+class LandslideRiskInput(BaseModel):
+    rainfall: float
+    soil_moisture: float
+    slope: float
+    elevation: float
+    vegetation_loss: float
+    terrain_instability: float
+    soil_composition: Optional[float] = 50.0
+
+
+class LandslideRiskOutput(BaseModel):
+    risk_score: float
+    risk_level: str
+    confidence: float
+    early_warning: bool
+    explanation: Optional[str] = ""
+    top_factors: Optional[List[dict]] = []
+    model_version: Optional[str] = "v2.0"

@@ -1,0 +1,276 @@
+{
+  "model_version": "v2.1.0",
+  "trained_at": "2026-11-29T17:08:02.711072",
+  "best_model_architecture": "HistGradientBoosting",
+  "features": [
+    "rainfall",
+    "soil_moisture",
+    "slope",
+    "elevation",
+    "vegetation_loss",
+    "terrain_instability",
+    "soil_composition"
+  ],
+  "classes": [
+    "LOW",
+    "MODERATE",
+    "HIGH",
+    "CRITICAL"
+  ],
+  "comparison_metrics": {
+    "Random Forest": {
+      "cv_f1_mean": 0.8051911762034871,
+      "cv_f1_std": 0.01762289696677342,
+      "test_accuracy": 0.815,
+      "test_f1": 0.8086415997385601,
+      "test_precision": 0.815743306030686,
+      "test_recall": 0.815,
+      "confusion_matrix": [
+        [
+          34,
+          32,
+          0,
+          0
+        ],
+        [
+          7,
+          315,
+          38,
+          0
+        ],
+        [
+          0,
+          44,
+          285,
+          4
+        ],
+        [
+          0,
+          0,
+          23,
+          18
+        ]
+      ],
+      "classification_report": {
+        "LOW": {
+          "precision": 0.8292682926829268,
+          "recall": 0.5151515151515151,
+          "f1-score": 0.6355140186915887,
+          "support": 66.0
+        },
+        "MODERATE": {
+          "precision": 0.8056265984654731,
+          "recall": 0.875,
+          "f1-score": 0.8388814913448736,
+          "support": 360.0
+        },
+        "HIGH": {
+          "precision": 0.8236994219653179,
+          "recall": 0.8558558558558559,
+          "f1-score": 0.8394698085419735,
+          "support": 333.0
+        },
+        "CRITICAL": {
+          "precision": 0.8181818181818182,
+          "recall": 0.43902439024390244,
+          "f1-score": 0.5714285714285714,
+          "support": 41.0
+        },
+        "accuracy": 0.815,
+        "macro avg": {
+          "precision": 0.819194032823884,
+          "recall": 0.6712579403128184,
+          "f1-score": 0.7213234725017519,
+          "support": 800.0
+        },
+        "weighted avg": {
+          "precision": 0.815743306030686,
+          "recall": 0.815,
+          "f1-score": 0.8086415997385599,
+          "support": 800.0
+        }
+      }
+    },
+    "Gradient Boosting": {
+      "cv_f1_mean": 0.8120963410086126,
+      "cv_f1_std": 0.008966210427115146,
+      "test_accuracy": 0.82,
+      "test_f1": 0.816671462510302,
+      "test_precision": 0.8178663732779569,
+      "test_recall": 0.82,
+      "confusion_matrix": [
+        [
+          37,
+          29,
+          0,
+          0
+        ],
+        [
+          12,
+          316,
+          32,
+          0
+        ],
+        [
+          0,
+          44,
+          280,
+          9
+        ],
+        [
+          0,
+          0,
+          18,
+          23
+        ]
+      ],
+      "classification_report": {
+        "LOW": {
+          "precision": 0.7551020408163265,
+          "recall": 0.5606060606060606,
+          "f1-score": 0.6434782608695652,
+          "support": 66.0
+        },
+        "MODERATE": {
+          "precision": 0.8123393316195373,
+          "recall": 0.8777777777777778,
+          "f1-score": 0.8437917222963952,
+          "support": 360.0
+        },
+        "HIGH": {
+          "precision": 0.8484848484848485,
+          "recall": 0.8408408408408409,
+          "f1-score": 0.8446455505279035,
+          "support": 333.0
+        },
+        "CRITICAL": {
+          "precision": 0.71875,
+          "recall": 0.5609756097560976,
+          "f1-score": 0.6301369863013698,
+          "support": 41.0
+        },
+        "accuracy": 0.82,
+        "macro avg": {
+          "precision": 0.783669055230178,
+          "recall": 0.7100500722451942,
+          "f1-score": 0.7405131299988084,
+          "support": 800.0
+        },
+        "weighted avg": {
+          "precision": 0.8178663732779569,
+          "recall": 0.82,
+          "f1-score": 0.816671462510302,
+          "support": 800.0
+        }
+      }
+    },
+    "HistGradientBoosting": {
+      "cv_f1_mean": 0.8201338511346954,
+      "cv_f1_std": 0.010299954092428051,
+      "test_accuracy": 0.81875,
+      "test_f1": 0.8170666459614866,
+      "test_precision": 0.8175251619011695,
+      "test_recall": 0.81875,
+      "confusion_matrix": [
+        [
+          39,
+          27,
+          0,
+          0
+        ],
+        [
+          16,
+          314,
+          30,
+          0
+        ],
+        [
+          0,
+          45,
+          276,
+          12
+        ],
+        [
+          0,
+          0,
+          15,
+          26
+        ]
+      ],
+      "classification_report": {
+        "LOW": {
+          "precision": 0.7090909090909091,
+          "recall": 0.5909090909090909,
+          "f1-score": 0.6446280991735537,
+          "support": 66.0
+        },
+        "MODERATE": {
+          "precision": 0.8134715025906736,
+          "recall": 0.8722222222222222,
+          "f1-score": 0.8418230563002681,
+          "support": 360.0
+        },
+        "HIGH": {
+          "precision": 0.8598130841121495,
+          "recall": 0.8288288288288288,
+          "f1-score": 0.8440366972477065,
+          "support": 333.0
+        },
+        "CRITICAL": {
+          "precision": 0.6842105263157895,
+          "recall": 0.6341463414634146,
+          "f1-score": 0.6582278481012658,
+          "support": 41.0
+        },
+        "accuracy": 0.81875,
+        "macro avg": {
+          "precision": 0.7666465055273805,
+          "recall": 0.7315266208558892,
+          "f1-score": 0.7471789252056985,
+          "support": 800.0
+        },
+        "weighted avg": {
+          "precision": 0.8175251619011696,
+          "recall": 0.81875,
+          "f1-score": 0.8170666459614866,
+          "support": 800.0
+        }
+      }
+    }
+  },
+  "feature_importances": [
+    {
+      "feature": "rainfall",
+      "importance": 0.3727
+    },
+    {
+      "feature": "slope",
+      "importance": 0.1867
+    },
+    {
+      "feature": "soil_moisture",
+      "importance": 0.17
+    },
+    {
+      "feature": "terrain_instability",
+      "importance": 0.0892
+    },
+    {
+      "feature": "vegetation_loss",
+      "importance": 0.0721
+    },
+    {
+      "feature": "soil_composition",
+      "importance": 0.055
+    },
+    {
+      "feature": "elevation",
+      "importance": 0.0542
+    }
+  ],
+  "historical_benchmark": {
+    "sample_size": 19,
+    "accuracy": 0.47368421052631576,
+    "source": "Geological Survey of India (GSI) & NASA GLC Records"
+  }
+}

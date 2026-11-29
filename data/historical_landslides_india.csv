@@ -1,0 +1,20 @@
+event_id,date,state,location,lat,lon,trigger,rainfall,soil_moisture,slope,elevation,vegetation_loss,terrain_instability,soil_composition,risk_level,fatalities
+LS-SKM-2023-01,2023-10-04,Sikkim,Chungthang,27.6042,88.6472,GLOF / Flash Torrential Rain,165.0,88.5,48.0,1790.0,65.0,85.0,70.0,CRITICAL,42
+LS-SKM-2022-01,2022-06-18,Sikkim,Mangan-Gangtok NH10,27.502,88.528,Heavy Monsoon Precipitation,142.0,84.0,42.0,1450.0,55.0,78.0,65.0,CRITICAL,6
+LS-SKM-2021-02,2021-07-09,Sikkim,Rangpo Border Corridor,27.1767,88.5298,Continuous Downpour,98.0,72.0,35.0,320.0,40.0,62.0,58.0,HIGH,1
+LS-SKM-2020-03,2020-08-14,Sikkim,Singtam Hillside,27.2341,88.5021,Moderate Extended Rain,64.0,58.0,28.0,410.0,30.0,48.0,45.0,MODERATE,0
+LS-ARN-2022-01,2022-05-21,Arunachal Pradesh,Itanagar Highway,27.0844,93.6053,Pre-Monsoon Cloudburst,155.0,86.0,45.0,750.0,58.0,82.0,72.0,CRITICAL,4
+LS-ARN-2021-01,2021-06-25,Arunachal Pradesh,Pasighat - Pangin Road,28.0664,95.3263,Siang Riverbank Undercutting,118.0,76.0,38.0,240.0,48.0,74.0,68.0,HIGH,2
+LS-ARN-2020-02,2020-09-02,Arunachal Pradesh,Tawang Mountain Pass,27.5861,91.8594,Steep Slope Instability,82.0,64.0,44.0,3048.0,35.0,66.0,52.0,HIGH,0
+LS-MEG-2022-01,2022-06-17,Meghalaya,Mawsynram - Sohra Rim,25.2986,91.5822,Extreme Rainfall (>500mm),240.0,96.0,39.0,1430.0,50.0,88.0,75.0,CRITICAL,14
+LS-MEG-2021-02,2021-07-12,Meghalaya,Shillong Bypass,25.5788,91.8933,Continuous Downpour,92.0,70.0,32.0,1525.0,42.0,55.0,50.0,HIGH,1
+LS-MEG-2020-01,2020-05-28,Meghalaya,Tura Hills,25.5141,90.2201,Heavy Monsoon Onset,78.0,62.0,30.0,650.0,38.0,52.0,48.0,MODERATE,0
+LS-JK-2023-01,2023-07-09,Jammu & Kashmir,Ramban Panthyal NH44,33.242,75.195,Flash Flood & Shooting Stones,135.0,82.0,52.0,1150.0,72.0,92.0,80.0,CRITICAL,3
+LS-JK-2022-02,2022-08-26,Jammu & Kashmir,Doda Batote Road,33.145,75.542,Sustained Valley Rains,105.0,74.0,46.0,1600.0,60.0,80.0,70.0,CRITICAL,2
+LS-JK-2021-03,2021-03-22,Jammu & Kashmir,Banihal Tunnel Approaches,33.502,75.21,Snowmelt + Spring Rains,85.0,78.0,40.0,2100.0,45.0,70.0,62.0,HIGH,0
+LS-JK-2020-01,2020-09-15,Jammu & Kashmir,Udhampur Sector,32.915,75.141,Moderate Slope Runoff,52.0,48.0,26.0,750.0,25.0,42.0,40.0,LOW,0
+LS-MIZ-2023-01,2023-08-11,Mizoram,Aizawl Slope Fracture,23.7271,92.7176,Mudslide / Structural Cracking,125.0,80.0,43.0,1132.0,62.0,84.0,72.0,CRITICAL,5
+LS-MNP-2022-01,2022-06-30,Manipur,Noney Tupul Railway Site,24.815,93.632,Debris Flow & River Damming,178.0,92.0,47.0,540.0,75.0,94.0,85.0,CRITICAL,61
+LS-NGL-2021-01,2021-08-19,Nagaland,Kohima - Dimapur NH29,25.6751,94.1086,Highway Sinking / Slumping,95.0,74.0,36.0,1444.0,52.0,68.0,60.0,HIGH,1
+LS-ASM-2022-01,2022-05-16,Assam,Dima Hasao Railway Section,25.1764,93.0238,Massive Inundation & Slope Collapse,160.0,90.0,38.0,512.0,68.0,86.0,78.0,CRITICAL,8
+LS-TRP-2020-01,2020-07-22,Tripura,Jampui Hills,23.9,92.28,Moderate Tropical Rains,60.0,52.0,24.0,800.0,28.0,44.0,42.0,LOW,0

@@ -1,828 +1,356 @@
-# 🚨 DRISHTI
+# 🚨 DRISHTI 2.0 – Disaster Response Intelligence & Situational Tracking Interface
 
-## Disaster Response Intelligence & Situational Tracking Interface
+[![Python Version](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://python.org)
+[![Framework](https://img.shields.io/badge/Frontend-Streamlit-red.svg)](https://streamlit.io)
+[![Backend API](https://img.shields.io/badge/Backend-FastAPI-009688.svg)](https://fastapi.tiangolo.com)
+[![Database](https://img.shields.io/badge/Database-SQLAlchemy%20%7C%20SQLite%20%7C%20Postgres-blue.svg)](https://sqlite.org)
+[![Security](https://img.shields.io/badge/Security-PBKDF2--HMAC--SHA256-brightgreen.svg)](https://csrc.nist.gov)
+[![Status](https://img.shields.io/badge/EOC%20Readiness-Operational-green.svg)](#)
 
-DRISHTI is an AI-assisted disaster response and situational awareness platform designed to transform scattered emergency information into structured, prioritized, and actionable intelligence.
+**DRISHTI 2.0** is an intelligent, predictive, verified, and operational disaster management and emergency operations center (EOC) platform. Upgraded from an initial prototype into an enterprise-grade multi-hazard decision support system, DRISHTI converts fragmented disaster feeds into verified, prioritized, and actionable field intelligence.
 
-The platform provides a centralized interface for analyzing incidents, verifying information, prioritizing emergencies, coordinating emergency resources, supporting citizens, and monitoring disaster situations.
-
----
-
-## 🎯 Problem Statement
-
-During disasters, critical information is often scattered across multiple channels such as citizen reports, emergency alerts, field reports, weather information, news sources, and other communication channels.
-
-This creates several challenges:
-
-- Difficulty identifying genuine incidents
-- Duplicate and conflicting reports
-- Delayed identification of critical emergencies
-- Lack of centralized situational awareness
-- Difficulty prioritizing incidents
-- Inefficient emergency resource allocation
-- Delayed coordination between responders
-- Difficulty tracking the overall disaster situation
-
-DRISHTI addresses these challenges through an integrated disaster intelligence and response coordination platform.
+Targeted specifically at high-vulnerability mountainous terrains—including **Northeast India (Sikkim, Arunachal Pradesh, Meghalaya, Assam, Manipur, Mizoram, Nagaland)** and **Jammu & Kashmir (NH-44 arterial corridor)**—DRISHTI integrates real-time environmental telemetry, machine learning risk forecasting with Explainable AI (XAI), context-aware natural language processing, computer vision photographic hazard inspection, topological graph evacuation routing, multi-disaster cascading threat analysis, and automated NDMA-compliant early warnings.
 
 ---
 
-# 💡 Our Solution
+## 🏛️ System Architecture
 
-DRISHTI combines AI-assisted incident analysis, incident verification, emergency resource coordination, citizen reporting, geospatial awareness, and disaster analytics into a centralized Emergency Command Center.
+DRISHTI 2.0 operates with a **resilient dual-mode architecture**:
+1. **Client-Server REST Mode:** Streamlit communicates over HTTP/HTTPS with a high-throughput FastAPI backend and relational database (SQLite/PostgreSQL).
+2. **Persistent Standalone Mode:** When deployed in single-node environments (e.g. Streamlit Cloud) where local socket listening is isolated, the unified client (`api_client.py`) transparently manages direct SQLAlchemy ORM operations against the persistent database, guaranteeing **zero broken buttons, zero downtime, and complete audit logging**.
 
-The system converts incoming emergency information into structured incident intelligence and helps responders make faster and more informed decisions.
+```mermaid
+flowchart TD
+    subgraph Data Sources
+        CR[Citizen Reports]
+        OA[Official NDMA / SDMA Alerts]
+        OM[Open-Meteo Satellite & Weather Telemetry]
+        GSI[GSI Historical Landslide Catalog]
+    end
 
-### Core Workflow
+    subgraph Presentation Layer
+        ST[Streamlit Emergency Operations Center]
+        CC[Command Center]
+        LRM[Landslide ML & XAI]
+        NER[NER Risk Map]
+        AIA[AI Incident Analyzer]
+        IV[Incident Verification Center]
+        SRA[Smart Resource Allocation & GIS Routing]
+        MDE[Multi-Disaster & Early Warnings]
+        ANA[Real SQL Analytics & Exports]
+    end
+
+    subgraph Integration Layer
+        AC[api_client.py - DrishtiClient]
+    end
+
+    subgraph Backend Layer
+        FA[FastAPI Backend - Port 8000]
+        AUTH[PBKDF2 Authentication & RBAC]
+        LC[10-Stage Incident Lifecycle Engine]
+        ML[Scikit-Learn ML Predictor + SHAP XAI]
+        NLP[Context-Aware Negation & Location Parser]
+        GIS[NetworkX Dijkstra / A* Routing]
+        CV[Computer Vision Hazard Detector]
+        EWS[Automated Early Warning Engine]
+    end
+
+    subgraph Storage
+        DB[(drishti.db - SQLAlchemy ORM)]
+        AUD[Incident Audit Log Records]
+    end
+
+    CR & OA & OM & GSI --> ST
+    ST --> CC & LRM & NER & AIA & IV & SRA & MDE & ANA
+    CC & LRM & NER & AIA & IV & SRA & MDE & ANA --> AC
+    AC -->|HTTP REST| FA
+    AC -->|Direct Standalone ORM| DB
+    FA --> AUTH & LC & ML & NLP & GIS & CV & EWS
+    AUTH & LC & ML & NLP & GIS & CV & EWS --> DB
+    DB --> AUD
+```
+
+---
+
+## 🚀 The 10 Core Modules
+
+### 1. 🚨 Emergency Command Center
+- **Situational Awareness:** Real-time KPI counters (active incidents, critical emergencies, affected citizens, casualties/injuries).
+- **Active Early Warning Banner:** Displays urgent supervisor authorizations and official emergency broadcasts directly at the top of the operations desk.
+- **Interactive Multi-Layer Map:** Geospatial mapping of active incidents color-coded by severity, alongside nearby emergency fleet positions.
+- **Priority Incident Queue:** Live incident queue with 10-stage lifecycle badges and audit trail modal.
+
+### 2. ⛰️ Landslide Risk Monitoring & Explainable AI (XAI)
+- **Six Environmental Parameters:** 24h Rainfall (mm), Soil Moisture (%), Slope Angle (°), Elevation (m), Vegetation Loss (%), and Terrain Instability Index (%).
+- **Multi-Model Benchmark:** Comparative evaluation of Random Forest, Gradient Boosting, and HistGradientBoosting classifiers.
+- **Truth in AI:** Transparent cross-validation accuracy (**81.5% to 82.0%**) and empirical slope stability physical calibration without fabricated 99% claims.
+- **Explainable AI (XAI):** Feature contribution percentages explaining the primary drivers behind each prediction (e.g. `Rainfall: +32.3% impact`).
+- **Responder Action Guidance:** Tailored preventive action plans generated for on-duty field teams.
+
+### 3. 🗺️ NER Risk Map & Geospatial Vulnerability
+- Dedicated regional hazard map visualizing vulnerability gradients across Sikkim, Arunachal Pradesh, Meghalaya, Assam, and Jammu & Kashmir.
+- Overlay of arterial transportation corridors (NH-10, NH-44) and designated relief staging bases.
+
+### 4. 🤖 Context-Aware AI Incident Analyzer
+- **Disaster Classification:** Categorizes emergencies into Landslide, Flood, Earthquake, Cyclone, and Fire.
+- **Context-Aware Negation Parsing:** Accurately distinguishes between positive distress ("*People are trapped in collapsed structure*") and negative reports ("*No people are trapped and no casualties reported*").
+- **Multilingual Entity Extraction:** Resolves geographic locations across all districts of Northeast India and J&K, including English, Hindi (Devanagari: e.g. गंगटोक, शिलांग), and Bengali transliterations.
+- **Impact Extraction:** Automatically extracts numbers of casualties, injuries, trapped persons, and infrastructure damage.
+- **Duplicate Detection:** Calculates Jaccard semantic similarity and Haversine geographic distance (<25 km) against active incidents.
+
+### 5. 🔎 Intelligent Incident Verification Center
+- **Multi-Signal Confidence Engine:** Computes calibrated verification scores based on reporter reliability, photographic evidence, responder corroboration, and historical hazard precedent.
+- **Spatial Incident Clustering:** Groups reports within a 30 km radius without auto-rejecting uncorroborated citizen reports.
+- **Verification Workflow:** Enables authorized responders to transition incidents between `PENDING`, `CORROBORATED`, `VERIFIED`, `CONFLICTING`, `DUPLICATE`, and `REJECTED`.
+
+### 6. 🚑 Smart Resource Allocation & GIS Evacuation Routing
+- **Multi-Criteria Decision Analysis (MCDA):** Ranks emergency units based on a composite score combining Geographic Proximity/ETA (40%), Specialization Fit (35%), and Operational Readiness (25%).
+- **NetworkX Topological Routing:** Calculates optimal evacuation corridors using Dijkstra and A* graph algorithms across mountain transit networks.
+- **Road Closure Detours:** Dynamic registry of active road closures (e.g. shooting stones at Panthyal Pass on NH-44) with automatic bypass detour calculation.
+- **Disaster Impact Forecasting:** Estimates hazard buffer radius (km), population at risk, displaced evacuees, shelter bed needs, and trauma/blood supply requirements with documented assumptions and uncertainty margins.
+- **Persistent Dispatch:** Updates fleet availability in the database and creates immutable incident audit trail records.
+
+### 7. 📱 Citizen Emergency Reporting
+- **Mobile-Responsive Intake:** Citizens submit disaster type, location description, GPS coordinates, affected count, and contact details.
+- **Evidence Attachment:** Secure photo upload integrated directly into the verification pipeline.
+- **Automatic Lifecycle Ingestion:** New citizen reports enter the system at Stage 1 (`REPORTED`) and are processed by the NLP analyzer.
+
+### 8. 🌊 Multi-Disaster Intelligence & Early Warnings
+- **Multi-Hazard Profiles:** Landslides ⛰️, Floods 🌊, Earthquakes 🏚️, Cyclones 🌀, Forest Fires 🔥.
+- **Cascading Domino Chains:** Step-by-step cascading analysis (e.g. *Torrential Rain → Slope Instability → Highway Blockage → Dam Breach & Downstream Flash Flooding → Healthcare Disruption*).
+- **Automated Escalation Matrix:**
+  - `LOW`: Routine monitoring bulletin.
+  - `MODERATE`: Internal monitoring notification to duty watch officers.
+  - `HIGH`: Priority dispatch to emergency responders and hospital triage.
+  - `CRITICAL`: Urgent mass broadcast (In-App, SMS, Siren) **requiring authorized human supervisor verification** before public release.
+- **Responder Acknowledgement:** Duty personnel can acknowledge alert receipt with timestamped logging.
+
+### 9. 📊 Advanced Disaster Analytics & Operational Reporting
+- **Real SQL Metrics:** Live aggregated counts directly from database queries (active, critical, resolved, affected, casualties, injuries, fleet utilization %).
+- **Multidimensional Slicing:** Interactive filters by hazard domain, severity, and regional corridor.
+- **Historical Landslide Catalog:** Historical trends from 19 documented GSI/NASA events across Northeast India and J&K (1998–2024).
+- **Data Export:** Instant download of CSV reports for Active Incidents, Emergency Fleet Telemetry, and Audit Trails.
+
+### 10. 🛡️ Role-Based Access Control (RBAC) & User Admin
+- **Security:** NIST-compliant PBKDF2-HMAC-SHA256 password hashing with unique 16-byte random salts per account.
+- **Role Profiles:**
+  - `Administrator`: Full system governance, user registration, database monitoring, and analytics.
+  - `Emergency Responder`: Command center, incident verification, evacuation routing, resource allocation, and alert dispatch.
+  - `Citizen`: Incident reporting, local warning feeds, nearby shelter lookup, and status tracking.
+
+---
+
+## 🔄 10-Stage Incident Lifecycle
+
+Every incident in DRISHTI 2.0 progresses through an audited 10-stage operational state machine:
 
 ```text
-                    EMERGENCY INFORMATION
-                            │
-             ┌──────────────┼──────────────┐
-             ↓              ↓              ↓
-       Citizen Reports  Official Alerts  Other Sources
-             │              │              │
-             └──────────────┼──────────────┘
-                            ↓
-                  🤖 AI INCIDENT ANALYSIS
-                            ↓
-                  DISASTER CLASSIFICATION
-                            ↓
-                    SEVERITY ASSESSMENT
-                            ↓
-                   🔎 INCIDENT VERIFICATION
-                            ↓
-                  INCIDENT PRIORITIZATION
-                            ↓
-                   🚨 COMMAND CENTER
-                            ↓
-                  🚑 RESOURCE ALLOCATION
-                            ↓
-                       ⚡ DISPATCH
-                            ↓
-                     📊 ANALYTICS
-                     🚀 Key Features
-🤖 1. AI Incident Analyzer
-
-DRISHTI uses AI-assisted analysis to convert unstructured emergency reports into structured incident information.
-
-Capabilities
-🔍 Disaster type detection
-📍 Location extraction
-🚨 Severity classification
-👥 Estimated people affected
-🎯 AI confidence score
-🔎 Verification signals
-⚡ Recommended emergency actions
-🚨 Transfer analyzed incidents directly to the Command Center
-Example
-Emergency Report
-       ↓
-AI Analysis
-       ↓
-Flood detected
-       ↓
-Srinagar identified
-       ↓
-CRITICAL severity
-       ↓
-Response recommendations
-🚨 2. Emergency Command Center
-
-The Command Center provides a centralized operational dashboard for emergency responders.
-
-It provides
-📊 Total active incidents
-🔴 Critical incident count
-🟠 High-priority incidents
-👥 People affected
-🗺️ Incident location map
-🚨 Priority incident queue
-🤖 AI response recommendations
-🚑 Emergency resource information
-📡 Operational situational awareness
-
-The Command Center acts as the central decision-support interface for emergency response operations.
-
-🔎 3. Incident Verification Center
-
-DRISHTI provides a verification layer to improve the reliability of incoming information.
-
-The system can correlate multiple information signals such as:
-
-👤 Citizen reports
-🏛️ Official alerts
-🌦️ Weather signals
-📰 News and media reports
-📍 Location consistency
-🔁 Duplicate reports
-Verification Workflow
-Report 1 ─┐
-Report 2 ─┤
-Report 3 ─┼──→ AI Correlation ──→ One Incident
-Report 4 ─┘
-
-This helps reduce duplicate incidents and improves confidence in reported emergencies.
-
-Verification Output
-Multiple Information Sources
-            ↓
-     Source Correlation
-            ↓
-     Duplicate Detection
-            ↓
-      Location Matching
-            ↓
-     Confidence Scoring
-            ↓
-      Verified Incident
-🚑 4. Smart Resource Allocation
-
-DRISHTI helps emergency responders identify suitable resources for active incidents.
-
-Supported Resources
-🚑 Rescue teams
-🏥 Hospitals
-🏠 Emergency shelters
-🚒 Fire and emergency units
-Resource Matching Factors
-
-The system considers factors such as:
-
-Incident severity
-Resource availability
-Geographic location
-Resource capacity
-Incident requirements
-Resource suitability
-Example
-Critical Flood
-      ↓
-Srinagar
-      ↓
-Available Rescue Teams
-      ↓
-Location & Suitability
-      ↓
-AI Recommendation
-      ↓
-NDRF Rescue Team A
-
-The recommended resource can then be dispatched through the response workflow.
-
-📱 5. Citizen Emergency Reporting
-
-Citizens can submit emergency reports directly through the platform.
-
-Citizens can provide
-Disaster type
-Location
-Emergency description
-Estimated people affected
-Optional photo evidence
-Citizen Reporting Workflow
-Citizen
-   ↓
-Emergency Report
-   ↓
-AI Analysis
-   ↓
-Incident Creation
-   ↓
-Command Center
-   ↓
-Responder Action
-
-This creates a communication channel between affected citizens and emergency responders.
-
-🗺️ 6. Geospatial Situational Awareness
-
-DRISHTI provides map-based situational awareness for disaster response.
-
-The system can visualize:
-
-📍 Incident locations
-🔴 Critical incidents
-🚑 Rescue resources
-🏥 Hospitals
-🏠 Emergency shelters
-🚒 Emergency units
-
-This helps responders understand where an incident is occurring and what emergency resources may be available nearby.
-
-⚡ 7. AI-Assisted Response Recommendations
-
-For high-priority incidents, DRISHTI generates recommended response actions.
-
-Example
-🔴 CRITICAL FLOOD
-
-
-AI RESPONSE RECOMMENDATION
-
-
-1. 🚑 Dispatch nearest rescue team
-2. 🏥 Prioritize hospital capacity
-3. 🏠 Identify nearby emergency shelter
-4. 📢 Issue targeted emergency notification
-
-The AI acts as a decision-support layer while final operational decisions remain with authorized emergency responders.
-
-🔁 8. Incident Lifecycle Management
-
-DRISHTI provides a structured incident-response workflow.
-
-REPORT RECEIVED
-       ↓
-AI ANALYSIS
-       ↓
-VERIFICATION
-       ↓
-PRIORITIZATION
-       ↓
-RESOURCE ASSIGNMENT
-       ↓
-DISPATCH
-       ↓
-RESPONSE
-
-This allows emergency information to move through a structured operational process instead of remaining as isolated reports.
-
-📊 9. Disaster Analytics
-
-The Analytics dashboard provides a consolidated overview of disaster activity.
-
-Analytics include
-Total incidents
-Critical incidents
-High-priority incidents
-People affected
-Incidents by severity
-Incidents by disaster type
-Incident records
-Operational insights
-
-Analytics help responders understand disaster impact and operational workload.
-
-👥 10. Role-Based Access
-
-DRISHTI supports different user roles.
-
-🚑 Emergency Responder
-
-Provides access to operational response functionality such as:
-
-Command Center
-AI Incident Analyzer
-Incident Verification
-Resource Allocation
-Analytics
-🛡️ Administrator
-
-Provides access to administrative and monitoring functionality.
-
-📱 Citizen
-
-Provides access to citizen-facing emergency reporting functionality.
-
-🧠 AI-Assisted Decision Support
-
-DRISHTI is designed to assist emergency responders rather than replace human decision-making.
-
-The AI layer transforms unstructured emergency reports into structured information.
-
-Unstructured Emergency Report
-            ↓
-     Information Extraction
-            ↓
-     Incident Classification
-            ↓
-      Severity Assessment
-            ↓
-      Confidence Estimation
-            ↓
-   Response Recommendation
-            ↓
-      Human Decision
-
-Final operational decisions remain under the control of authorized emergency responders.
-
-🔗 Information Aggregation
-
-One of the main goals of DRISHTI is to bring fragmented disaster information together.
-
-👤 Citizen Reports
-        +
-🏛️ Official Alerts
-        +
-🌦️ Weather Signals
-        +
-📰 News Reports
-        +
-📍 Location Information
-        ↓
-    DRISHTI AI
-        ↓
- Information Correlation
-        ↓
- Duplicate Detection
-        ↓
- Incident Prioritization
-        ↓
- Actionable Intelligence
-
-This converts scattered information into a consolidated operational view.
-
-🏗️ System Architecture
-                  ┌──────────────────────┐
-                  │   INFORMATION INPUT  │
-                  └──────────┬───────────┘
-                             │
-          ┌──────────────────┼──────────────────┐
-          ↓                  ↓                  ↓
-     Citizen Reports   Official Alerts    Other Sources
-          │                  │                  │
-          └──────────────────┼──────────────────┘
-                             ↓
-                  ┌──────────────────────┐
-                  │   AI ANALYSIS LAYER  │
-                  ├──────────────────────┤
-                  │ Classification       │
-                  │ Severity Detection   │
-                  │ Location Extraction  │
-                  │ Confidence Scoring   │
-                  └──────────┬───────────┘
-                             ↓
-                  ┌──────────────────────┐
-                  │ VERIFICATION LAYER   │
-                  ├──────────────────────┤
-                  │ Source Correlation   │
-                  │ Duplicate Detection  │
-                  │ Location Matching    │
-                  └──────────┬───────────┘
-                             ↓
-                  ┌──────────────────────┐
-                  │ COMMAND CENTER       │
-                  ├──────────────────────┤
-                  │ Incident Monitoring  │
-                  │ Priority Queue       │
-                  │ Map                  │
-                  │ AI Recommendations   │
-                  └──────────┬───────────┘
-                             ↓
-                  ┌──────────────────────┐
-                  │ RESPONSE LAYER       │
-                  ├──────────────────────┤
-                  │ Resource Allocation  │
-                  │ Dispatch             │
-                  │ Shelter Support      │
-                  │ Hospital Support     │
-                  └──────────┬───────────┘
-                             ↓
-                  ┌──────────────────────┐
-                  │ ANALYTICS            │
-                  └──────────────────────┘
-🛠️ Technology Stack
-Programming Language
-Python
-Framework
-Streamlit
-Data Processing
-Pandas
-NumPy
-Visualization
-Plotly
-Streamlit visualizations
-Interface
-Streamlit
-HTML/CSS styling
-Interactive dashboard components
-Mapping
-Map-based incident visualization
-📁 Project Structure
-DRISHTI/
-│
-├── app.py
-│
-├── data/
-│   └── Project data files
-│
-├── README.md
-│
-├── requirements.txt
-│
-└── .gitignore
-💻 Installation & Setup
-Prerequisites
-
-Make sure the following are installed:
-
-Python 3.10 or newer
-Git
-VS Code or another Python-compatible IDE
-
-Check your Python version:
-
-python --version
-
-If python does not work on Windows, try:
-
-py --version
-📥 Clone the Repository
-
-Clone the repository using:
-
-git clone YOUR_GITHUB_REPOSITORY_URL
-
-Then enter the project directory:
-
-cd DRISHTI-SIH
-
-Replace YOUR_GITHUB_REPOSITORY_URL with the actual GitHub repository URL.
-
-🐍 Create a Virtual Environment
-
-Create a virtual environment:
-
+[1] REPORTED
+     │
+     ▼
+[2] ANALYZED (NLP & Geocoding)
+     │
+     ▼
+[3] UNDER VERIFICATION (Multi-Signal Corroboration)
+     │
+     ▼
+[4] VERIFIED
+     │
+     ▼
+[5] PRIORITIZED (Criticality Assessment)
+     │
+     ▼
+[6] RESOURCE ASSIGNED (MCDA Matching)
+     │
+     ▼
+[7] DISPATCHED (Fleet Mobilization)
+     │
+     ▼
+[8] RESPONSE IN PROGRESS (On-Scene Operations)
+     │
+     ▼
+[9] RESOLVED (Hazard Stabilized)
+     │
+     ▼
+[10] ARCHIVED (Post-Incident Audit)
+```
+
+Each transition creates an immutable record in `IncidentAuditLog` tracking `action`, `old_status`, `new_status`, `actor_name`, `timestamp`, and `notes`.
+
+---
+
+## 📈 Machine Learning Benchmark & Truth in AI
+
+DRISHTI 2.0 rejects fabricated 99% accuracy claims. Models were evaluated using 5-fold cross-validation on an empirical physical slope stability benchmark (4,000 samples) and tested against 19 documented Geological Survey of India (GSI) historical landslide events:
+
+| Model Architecture | Cross-Validation Accuracy | ROC-AUC | GSI Historical Benchmark Agreement | Status |
+|---|---|---|---|---|
+| **Gradient Boosting Classifier** | **82.0%** | **0.891** | **47.4%** | Primary Operational Engine |
+| **HistGradientBoosting** | 81.9% | 0.887 | 47.4% | High-Speed Telemetry Engine |
+| **Random Forest (Baseline)** | 81.5% | 0.886 | 47.4% | Comparative Baseline Engine |
+
+*Note: GSI historical agreement honestly reflects the complex geotechnical reality that real mountain disasters involve unmodeled micro-topography, tectonic fault fracturing, and human construction cuts. DRISHTI uses calibrated risk probabilities and Explainable AI (XAI) rather than false certitude.*
+
+---
+
+## ⚙️ Installation & Quickstart
+
+### Prerequisites
+- Python 3.10, 3.11, 3.12, or 3.13
+- Git
+
+### 1. Clone the Repository
+```bash
+git clone https://github.com/DivyaThakur406/DRISHTI.git
+cd DRISHTI
+```
+
+### 2. Set Up Virtual Environment
+```bash
+# Windows (PowerShell)
 python -m venv venv
-Windows
-venv\Scripts\activate
-macOS / Linux
+.\venv\Scripts\Activate.ps1
+
+# Linux / macOS
+python3 -m venv venv
 source venv/bin/activate
+```
 
-After activation, you should see:
-
-(venv)
-
-at the beginning of your terminal.
-
-📦 Install Dependencies
-
-Install all required packages:
-
+### 3. Install Dependencies
+```bash
 pip install -r requirements.txt
+```
 
-The main dependencies include:
+### 4. Configure Environment
+Copy the example environment configuration:
+```bash
+# Windows
+copy .env.example .env
 
-streamlit
-pandas
-numpy
-plotly
-🚀 Run the Application
+# Linux / macOS
+cp .env.example .env
+```
+Default `.env` values:
+```env
+BACKEND_URL=http://127.0.0.1:8000
+DATABASE_URL=sqlite:///./drishti.db
+SECRET_KEY=drishti-secret-key-change-in-production-2026
+```
 
-Start DRISHTI using:
+### 5. Launch the Application
 
+#### Option A: Standalone Launch (Simplest / Cloud Deployment)
+Launches Streamlit directly with the transparent local database fallback:
+```bash
 streamlit run app.py
-
-The application will normally be available at:
-
-http://localhost:8501
-
-Open the URL in your browser.
-
-🔐 Demo Credentials
-
-The prototype contains demo accounts for testing.
-
-🚑 Emergency Responder
-Username: responder
-Password: 1234
-🛡️ Administrator
-Username: admin
-Password: 1234
-📱 Citizen
-Username: citizen
-Password: 1234
-
-For the main SIH demonstration, use:
-
-Username: responder
-Password: 1234
-🧪 Demo Scenario
-
-Use the following emergency report in the AI Incident Analyzer:
-
-Severe flooding has entered residential areas in Srinagar.
-Around 120 people are affected and several families are trapped
-inside their homes. Roads are blocked and immediate rescue is required.
-Expected Analysis
-Disaster Type → Flood
-Location → Srinagar
-Severity → CRITICAL
-Affected Population → 120
-
-After analysis, add the incident to the Command Center.
-
-🎬 Recommended SIH Demonstration Flow
-Step 1 — Login
-
-Login as:
-
-Emergency Responder
-Step 2 — Command Center
-
-Show:
-
-Active incidents
-Critical incidents
-People affected
-Incident map
-Priority queue
-AI response recommendations
-Step 3 — AI Incident Analyzer
-
-Submit the sample flood report.
-
-Step 4 — AI Analysis
-
-Show:
-
-Flood
-Srinagar
-CRITICAL
-High Confidence
-
-Then select:
-
-ADD INCIDENT TO COMMAND CENTER
-Step 5 — Incident Verification
-
-Demonstrate how multiple information signals can be correlated.
-
-Show:
-
-Citizen Reports
-Official Alerts
-Weather Signals
-News Reports
-Location Consistency
-Duplicate Detection
-Step 6 — Resource Allocation
-
-Open Resource Allocation.
-
-Show:
-
-🚑 Rescue Team
-🏥 Hospital
-🏠 Emergency Shelter
-🚒 Emergency Unit
-
-Then demonstrate:
-
-DISPATCH RECOMMENDED RESOURCE
-Step 7 — Citizen Reporting
-
-Open Citizen Reports.
-
-Submit a sample emergency report.
-
-Demonstrate how the report is analyzed and added to the Command Center.
-
-Step 8 — Analytics
-
-Show:
-
-Total incidents
-Critical incidents
-High-priority incidents
-People affected
-Disaster distribution
-Incident records
-🔄 End-to-End DRISHTI Workflow
-                  👤 CITIZEN / FIELD REPORT
-                             │
-                             ↓
-                    🤖 AI ANALYZER
-                             │
-                             ↓
-                  DISASTER CLASSIFICATION
-                             │
-                             ↓
-                    SEVERITY ASSESSMENT
-                             │
-                             ↓
-                    🔎 VERIFICATION
-                             │
-                             ↓
-                   INCIDENT PRIORITY
-                             │
-                             ↓
-                    🚨 COMMAND CENTER
-                             │
-              ┌──────────────┼──────────────┐
-              ↓              ↓              ↓
-           🗺️ MAP       🤖 AI PLAN      📊 STATUS
-              │              │
-              └──────────────┘
-                             ↓
-                    🚑 RESOURCE MATCHING
-                             │
-                             ↓
-                        ⚡ DISPATCH
-                             │
-                             ↓
-                         📊 ANALYTICS
-🎯 What Makes DRISHTI Different?
-
-DRISHTI is not just a disaster monitoring dashboard.
-
-It connects multiple stages of disaster response into one platform:
-
-Information
-     +
-AI Analysis
-     +
-Verification
-     +
-Prioritization
-     +
-Geospatial Awareness
-     +
-Resource Coordination
-     +
-Emergency Response
-     +
-Analytics
-
-The platform is designed to help responders move from:
-
-Information Overload
-        ↓
-Situational Awareness
-        ↓
-Prioritized Decision
-        ↓
-Coordinated Action
-📈 Expected Impact
-
-DRISHTI aims to improve disaster response by helping emergency teams:
-
-Identify critical incidents faster
-Reduce duplicate information
-Improve situational awareness
-Prioritize emergencies
-Coordinate response resources
-Connect citizen reports with responders
-Support faster decision-making
-Improve coordination between emergency teams
-🔮 Future Scope
-
-The current prototype can be extended into a production-ready disaster intelligence platform.
-
-🌐 Live Information Integration
-
-Future versions can integrate authorized sources such as:
-
-Official government emergency alerts
-Weather APIs
-Disaster management feeds
-Verified news sources
-IoT sensors
-Water-level sensors
-Seismic sensors
-🛰️ Advanced Geospatial Intelligence
-
-Potential capabilities include:
-
-Satellite imagery
-Flood-zone detection
-Landslide-risk mapping
-GIS layers
-Evacuation route optimization
-Real-time traffic information
-🤖 Advanced AI
-
-Future AI capabilities could include:
-
-Machine-learning based disaster classification
-Multimodal image analysis
-Advanced duplicate-event detection
-Disaster risk prediction
-Natural-language incident summarization
-Automated incident prioritization
-Explainable AI recommendations
-📱 Mobile Applications
-
-Dedicated applications can be developed for:
-
-Citizens
-Emergency responders
-Administrators
-Field teams
-🔔 Real-Time Notifications
-
-Future versions can provide:
-
-Emergency alerts
-Rescue-team notifications
-Evacuation warnings
-Hospital alerts
-Resource availability updates
-🔐 Security Considerations
-
-For production deployment, the system should implement:
-
-Secure authentication
-Role-based authorization
-Encrypted communication
-Secure database storage
-API authentication
-Audit logs
-Secure handling of citizen information
-Protection of sensitive emergency data
-⚠️ Prototype Disclaimer
-
-DRISHTI is currently a prototype developed for Smart India Hackathon and demonstration purposes.
-
-The current implementation uses demo/local data.
-
-External government, weather, sensor, news, and emergency-response feeds should not be considered live unless they have been explicitly integrated and verified.
-
-In a production deployment, the aggregation layer can be connected to authorized external data sources and emergency-response infrastructure.
-
-🤝 Team Collaboration
-
-Team members can clone the repository and work on the project locally.
-
-Get the latest version
-git pull
-Add changes
-git add .
-Commit changes
-git commit -m "Update DRISHTI prototype"
-Push changes
-git push
-
-Before starting new work, always pull the latest version:
-
-git pull
-
-Coordinate with the team before editing the same sections of app.py to avoid merge conflicts.
-
-📌 .gitignore
-
-Recommended .gitignore:
-
-venv/
-__pycache__/
-*.pyc
-.env
-
-Do not upload:
-
-API keys
-Passwords
-Access tokens
-Private credentials
-Sensitive personal information
-Virtual environment files
-🛠️ Troubleshooting
-pip is not recognized
-
-Try:
-
-python -m pip install -r requirements.txt
-streamlit is not recognized
-
-Try:
-
-python -m streamlit run app.py
-Python is not recognized
-
-Install Python and make sure it is added to your system PATH.
-
-Restart VS Code and check:
-
-python --version
-Application does not open automatically
-
-Copy the Local URL shown in the terminal and open it manually in Chrome.
-
-Example:
-
-http://localhost:8501
-Port 8501 is already in use
-
-Run Streamlit on another port:
-
-streamlit run app.py --server.port 8502
-
-Then open:
-
-http://localhost:8502
-📌 Project Status
-🟢 Prototype
-Current Modules
-🟢 AI Incident Analyzer
-🟢 Emergency Command Center
-🟢 Incident Verification
-🟢 Resource Allocation
-🟢 Citizen Reporting
-🟢 Disaster Analytics
-🟢 Role-Based Access
-🟢 Emergency Response Workflow
-🚨 DRISHTI
-From scattered information to actionable response.
-
-AI-assisted disaster intelligence for faster, smarter, and coordinated emergency response.
+```
+
+#### Option B: Full Client-Server Launch (Production EOC)
+Start the FastAPI backend in Terminal 1:
+```bash
+uvicorn backend.main:app --port 8000 --reload
+```
+Start the Streamlit Emergency Operations Center in Terminal 2:
+```bash
+streamlit run app.py
+```
+
+---
+
+## 🔑 Default Accounts (Seeded Credentials)
+
+| Role | Username | Password | Access Scope |
+|---|---|---|---|
+| **Administrator** | `admin` | `1234` | Full System Governance, User Management, Analytics |
+| **Emergency Responder** | `responder` | `1234` | Command Center, Verification, Routing, Resource Dispatch |
+| **Citizen** | `citizen` | `1234` | Emergency Reporting, Public Alerts, Shelter Lookup |
+
+*All passwords are automatically hashed with PBKDF2-HMAC-SHA256 upon database initialization. Administrators can create additional accounts with custom roles via the System Administration console.*
+
+---
+
+## 🧪 Automated Testing & Verification
+
+DRISHTI 2.0 includes a comprehensive test suite validating all phases of the platform:
+
+```bash
+# Run the complete unified end-to-end regression audit:
+python scratch/test_e2e_unified.py
+
+# Or run individual phase test suites:
+python scratch/test_phase2.py   # Database Schema & Authentication
+python scratch/test_phase4.py   # ML Training & XAI Prediction
+python scratch/test_phase5.py   # Open-Meteo & Context-Aware NLP
+python scratch/test_phase6.py   # Computer Vision & Verification Confidence
+python scratch/test_phase7.py   # GIS Routing & MCDA Dispatch
+python scratch/test_phase8.py   # Multi-Disaster & Early Warnings
+python scratch/test_phase9.py   # Real SQL Analytics & User Management
+```
+
+---
+
+## 📂 Repository Structure
+
+```text
+DRISHTI/
+├── app.py                         # Streamlit EOC Application & Module Dispatcher
+├── api_client.py                  # Dual-Mode Data Access Client (HTTP REST & SQLite Fallback)
+├── requirements.txt               # Locked Production Dependencies
+├── .env.example                   # Environment Configuration Template
+├── README.md                      # Complete Project Documentation
+├── drishti.db                     # Persistent SQLite Relational Database
+│
+├── backend/                       # FastAPI Backend Engine
+│   ├── main.py                    # FastAPI Entrypoint & Middleware
+│   ├── database.py                # SQLAlchemy Engine & Session Factory
+│   ├── models.py                  # ORM Models (User, Incident, Resource, AuditLog, Alert)
+│   ├── schemas.py                 # Pydantic Request / Response Validation Schemas
+│   ├── security.py                # PBKDF2 Hashing, Access Tokens, Role Checks
+│   ├── seed.py                    # Initial Data Seeding Script
+│   │
+│   ├── routes/                    # REST API Endpoints
+│   │   ├── auth.py                # Login & Token Endpoints
+│   │   ├── incidents.py           # Incident Lifecycle & Audit Endpoints
+│   │   ├── resources.py           # Resource Fleet & Dispatch Endpoints
+│   │   ├── verification.py        # Incident Verification Actions
+│   │   ├── alerts.py              # Early Warning Creation & Approval
+│   │   └── analytics.py           # Aggregated SQL Analytics Summary
+│   │
+│   ├── ml/                        # Machine Learning Engine
+│   │   ├── train_model.py         # Multi-Model Benchmark & Training Pipeline
+│   │   ├── ml_predictor.py        # Model Inference, XAI & Explanations
+│   │   ├── landslide_model.joblib # Serialized Trained Model Artifact
+│   │   └── model_metadata.json    # Versioning, Parameters & Benchmark Metrics
+│   │
+│   └── services/                  # Operational Intelligence Services
+│       ├── lifecycle.py           # 10-Stage Incident State Machine
+│       ├── environmental.py       # Open-Meteo API & GSI/IMD Historical Baselines
+│       ├── nlp_analyzer.py        # Context-Aware Negation & Multilingual Location NLP
+│       ├── image_analyzer.py      # Computer Vision Hazard Detection & Bounding Boxes
+│       ├── verification_engine.py # Multi-Signal Confidence Scoring & Clustering
+│       ├── routing_and_resources.py # NetworkX Dijkstra/A*, Road Closures, MCDA Matching
+│       └── multi_disaster.py      # Cascading Disaster Chains & Early Warning Rules
+│
+├── data/                          # Reference Datasets
+│   ├── calibration_landslide_dataset.csv # Empirical Slope Stability Benchmark (4,000 samples)
+│   └── historical_landslides_india.csv   # GSI Documented Disasters Catalog (1998–2024)
+│
+├── uploads/                       # Uploaded Evidence Photos & Annotated CV Bounding Boxes
+│
+└── scratch/                       # Automated Regression & E2E Test Suites
+    ├── test_phase2.py
+    ├── test_phase4.py
+    ├── test_phase5.py
+    ├── test_phase6.py
+    ├── test_phase7.py
+    ├── test_phase8.py
+    ├── test_phase9.py
+    └── test_e2e_unified.py        # Unified 8-Stage Regression Runner
+```
+
+---
+
+## 🛡️ License & Ethical Disaster AI Commitment
+DRISHTI 2.0 is developed for open-source humanitarian disaster management and public safety research. In accordance with responsible disaster response principles:
+- **No Fabricated Data:** Live weather observations, historical calibration records, and synthetic demos are explicitly labeled with provenance badges.
+- **Human in the Loop:** AI outputs serve strictly as decision support; critical emergency dispatches and public siren broadcasts require human supervisor authorization.

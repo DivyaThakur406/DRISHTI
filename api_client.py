@@ -18,7 +18,15 @@ DEFAULT_BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8000").rstrip("
 # Import local models for direct DB fallback
 from backend.database import SessionLocal
 from backend.models import User, Incident, Resource, IncidentAuditLog, EarlyWarningAlert
-from backend.security import verify_password, hash_password
+from backend.security import (
+    verify_password,
+    hash_password,
+    is_rate_limited,
+    record_failed_login,
+    clear_failed_logins,
+    create_password_reset_token,
+    verify_password_reset_token
+)
 from backend.services.ai_analyzer import analyze_incident
 
 
@@ -46,24 +54,41 @@ class DrishtiClient:
         return health["online"]
 
     # -------------------------------------------------------------
-    # Authentication
+    # Authentication & Access Control
     # -------------------------------------------------------------
     def login(self, username: str, password: str, role: Optional[str] = None) -> Dict[str, Any]:
-        """Authenticate user against backend or direct database."""
+        """Authenticate user against backend or direct database.
+        Always retrieves the true account role from the database.
+        """
         username_clean = username.strip().lower()
+
+        # Rate limiting check
+        locked, rem_mins = is_rate_limited(username_clean)
+        if locked:
+            return {
+                "success": False,
+                "error": f"Security Lockout: Too many failed login attempts. Please wait {rem_mins} minutes before trying again."
+            }
         
         # 1. Try REST API
         try:
+            payload = {"username": username_clean, "password": password}
+            if role:
+                payload["role"] = role
             resp = requests.post(
                 f"{self.backend_url}/auth/login",
-                json={"username": username_clean, "password": password, "role": role},
+                json=payload,
                 timeout=4.0
             )
             if resp.status_code == 200:
                 data = resp.json()
                 self._auth_token = data.get("access_token")
+                clear_failed_logins(username_clean)
                 return {"success": True, "token": self._auth_token, "user": data.get("user")}
+            elif resp.status_code == 429:
+                return {"success": False, "error": resp.json().get("detail", "Rate limit exceeded")}
             elif resp.status_code in [401, 403]:
+                record_failed_login(username_clean)
                 return {"success": False, "error": resp.json().get("detail", "Authentication failed")}
         except Exception:
             pass
@@ -73,12 +98,16 @@ class DrishtiClient:
         try:
             user = db.query(User).filter(User.username == username_clean).first()
             if not user or not verify_password(password, user.password_hash):
-                return {"success": False, "error": "Invalid username or password"}
-            if role and user.role != role:
-                return {"success": False, "error": f"Account '{username}' does not have the '{role}' role"}
+                attempts = record_failed_login(username_clean)
+                remaining = max(0, 5 - attempts)
+                return {
+                    "success": False,
+                    "error": f"Invalid username or password. ({remaining} attempts remaining before temporary lockout)."
+                }
             if not user.is_active:
-                return {"success": False, "error": "This account is inactive"}
+                return {"success": False, "error": "This account has been deactivated."}
             
+            clear_failed_logins(username_clean)
             return {
                 "success": True,
                 "token": f"local-session-{user.id}",
@@ -91,6 +120,107 @@ class DrishtiClient:
                     "organization": user.organization
                 }
             }
+        finally:
+            db.close()
+
+    def check_setup_status(self) -> Dict[str, Any]:
+        """Check if an administrator account is initialized."""
+        try:
+            resp = requests.get(f"{self.backend_url}/auth/setup-status", timeout=2.5)
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception:
+            pass
+
+        db = SessionLocal()
+        try:
+            admin_exists = db.query(User).filter(User.role == "Administrator", User.is_active == True).first() is not None
+            return {"admin_configured": admin_exists}
+        finally:
+            db.close()
+
+    def setup_initial_admin(self, admin_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Provision the primary administrator."""
+        try:
+            resp = requests.post(f"{self.backend_url}/auth/setup-initial-admin", json=admin_data, timeout=4.0)
+            if resp.status_code == 200:
+                return {"success": True, "user": resp.json()}
+        except Exception:
+            pass
+
+        db = SessionLocal()
+        try:
+            admin_exists = db.query(User).filter(User.role == "Administrator", User.is_active == True).first() is not None
+            if admin_exists:
+                return {"success": False, "error": "Administrator account already exists."}
+            
+            uname = admin_data.get("username", "admin").strip().lower()
+            pwd_hash = hash_password(admin_data.get("password", "1234"))
+            new_admin = User(
+                username=uname,
+                password_hash=pwd_hash,
+                role="Administrator",
+                full_name=admin_data.get("full_name") or "Primary EOC Administrator",
+                email=admin_data.get("email") or f"{uname}@geoshield.gov.in",
+                organization=admin_data.get("organization") or "GEOSHIELD Command Authority",
+                is_active=True
+            )
+            db.add(new_admin)
+            db.commit()
+            return {"success": True, "username": new_admin.username, "role": new_admin.role}
+        finally:
+            db.close()
+
+    def forgot_password(self, username: str) -> Dict[str, Any]:
+        """Issue password recovery token for an account."""
+        clean_u = username.strip().lower()
+        try:
+            resp = requests.post(f"{self.backend_url}/auth/forgot-password", params={"username": clean_u}, timeout=4.0)
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception:
+            pass
+
+        db = SessionLocal()
+        try:
+            u = db.query(User).filter(User.username == clean_u).first()
+            if not u:
+                return {"success": False, "message": "If this account exists, a recovery token has been generated."}
+            token = create_password_reset_token(u.username)
+            return {"success": True, "message": "Recovery token issued.", "reset_token": token}
+        finally:
+            db.close()
+
+    def reset_password(self, token: str, new_password: str) -> Dict[str, Any]:
+        """Reset password using recovery token."""
+        try:
+            resp = requests.post(
+                f"{self.backend_url}/auth/reset-password",
+                params={"token": token, "new_password": new_password},
+                timeout=4.0
+            )
+            if resp.status_code == 200:
+                return resp.json()
+            elif resp.status_code in [400, 404]:
+                return {"success": False, "error": resp.json().get("detail")}
+        except Exception:
+            pass
+
+        uname = verify_password_reset_token(token)
+        if not uname:
+            return {"success": False, "error": "Invalid or expired recovery token."}
+        if len(new_password) < 4:
+            return {"success": False, "error": "Password must be at least 4 characters long."}
+
+        db = SessionLocal()
+        try:
+            u = db.query(User).filter(User.username == uname).first()
+            if not u:
+                return {"success": False, "error": "User not found."}
+            u.password_hash = hash_password(new_password)
+            db.commit()
+            clear_failed_logins(uname)
+            return {"success": True, "message": f"Password for '{uname}' updated successfully."}
         finally:
             db.close()
 

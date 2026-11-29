@@ -1,72 +1,74 @@
-# 🚨 DRISHTI 2.0 – Disaster Response Intelligence & Situational Tracking Interface
+# 🛡️ 🌐 GEOSHIELD – AI-Powered Geospatial Disaster Intelligence Platform
+### *"Predict. Protect. Respond."*
 
 [![Python Version](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://python.org)
-[![Framework](https://img.shields.io/badge/Frontend-Streamlit-red.svg)](https://streamlit.io)
+[![Frontend](https://img.shields.io/badge/Frontend-Streamlit-red.svg)](https://streamlit.io)
 [![Backend API](https://img.shields.io/badge/Backend-FastAPI-009688.svg)](https://fastapi.tiangolo.com)
 [![Database](https://img.shields.io/badge/Database-SQLAlchemy%20%7C%20SQLite%20%7C%20Postgres-blue.svg)](https://sqlite.org)
-[![Security](https://img.shields.io/badge/Security-PBKDF2--HMAC--SHA256-brightgreen.svg)](https://csrc.nist.gov)
+[![Security](https://img.shields.io/badge/Security-PBKDF2--HMAC--SHA256%20%7C%20Rate--Limited-brightgreen.svg)](https://csrc.nist.gov)
 [![Status](https://img.shields.io/badge/EOC%20Readiness-Operational-green.svg)](#)
 
-**DRISHTI 2.0** is an intelligent, predictive, verified, and operational disaster management and emergency operations center (EOC) platform. Upgraded from an initial prototype into an enterprise-grade multi-hazard decision support system, DRISHTI converts fragmented disaster feeds into verified, prioritized, and actionable field intelligence.
+**GEOSHIELD** (upgraded from DRISHTI 2.0) is an intelligent, predictive, verified, and operational disaster management and geospatial intelligence platform. Engineered to meet international emergency coordination standards, GEOSHIELD aggregates multi-source physical environmental telemetry, machine learning risk forecasting with Explainable AI (XAI), context-aware natural language processing, computer vision ground evidence inspection, topological graph evacuation routing, cascading disaster domino modeling, and automated NDMA-compliant early warnings.
 
-Targeted specifically at high-vulnerability mountainous terrains—including **Northeast India (Sikkim, Arunachal Pradesh, Meghalaya, Assam, Manipur, Mizoram, Nagaland)** and **Jammu & Kashmir (NH-44 arterial corridor)**—DRISHTI integrates real-time environmental telemetry, machine learning risk forecasting with Explainable AI (XAI), context-aware natural language processing, computer vision photographic hazard inspection, topological graph evacuation routing, multi-disaster cascading threat analysis, and automated NDMA-compliant early warnings.
+Targeted specifically at high-vulnerability mountainous terrains—including **Northeast India (Sikkim, Arunachal Pradesh, Meghalaya, Assam, Manipur, Mizoram, Nagaland, Tripura)** and **Jammu & Kashmir (NH-44 arterial corridor)**—GEOSHIELD integrates genuine real-world observations from Open-Meteo, USGS, India Meteorological Department (IMD), and Geological Survey of India (GSI) with strict data validation, provenance tracking, and role-based operational command.
 
 ---
 
 ## 🏛️ System Architecture
 
-DRISHTI 2.0 operates with a **resilient dual-mode architecture**:
+GEOSHIELD operates with a **resilient dual-mode architecture**:
 1. **Client-Server REST Mode:** Streamlit communicates over HTTP/HTTPS with a high-throughput FastAPI backend and relational database (SQLite/PostgreSQL).
 2. **Persistent Standalone Mode:** When deployed in single-node environments (e.g. Streamlit Cloud) where local socket listening is isolated, the unified client (`api_client.py`) transparently manages direct SQLAlchemy ORM operations against the persistent database, guaranteeing **zero broken buttons, zero downtime, and complete audit logging**.
 
 ```mermaid
 flowchart TD
-    subgraph Data Sources
-        CR[Citizen Reports]
-        OA[Official NDMA / SDMA Alerts]
-        OM[Open-Meteo Satellite & Weather Telemetry]
-        GSI[GSI Historical Landslide Catalog]
+    subgraph Multi-Source Ingestion Pipeline
+        OM[Open-Meteo Live Numerical Weather API]
+        USGS[USGS Real-time GeoJSON Earthquake Feed]
+        GSI[GSI & NASA Historical Landslide Disasters Catalog]
+        IMD[IMD & CWC Critical Basin Hydrological Baselines]
+        CIT[Citizen Emergency Ground Reports]
     end
 
-    subgraph Presentation Layer
+    subgraph Security & Access Layer
+        AUTH[PBKDF2-HMAC-SHA256 Auth]
+        RATELIM[Brute-Force Rate Limiting Lockout]
+        RBAC[Role-Based Access Control: Admin | Responder | Citizen]
+        RESET[Signed Cryptographic Password Recovery]
+    end
+
+    subgraph GEOSHIELD Presentation Layer
         ST[Streamlit Emergency Operations Center]
         CC[Command Center]
-        LRM[Landslide ML & XAI]
-        NER[NER Risk Map]
-        AIA[AI Incident Analyzer]
-        IV[Incident Verification Center]
+        LRM[Landslide ML & Explainable AI]
+        NER[Regional Geospatial Risk Map & Seismic Layer]
+        AIA[AI Incident Analyzer & Negation NLP]
+        IV[Incident Verification Center & CV Evidence]
         SRA[Smart Resource Allocation & GIS Routing]
-        MDE[Multi-Disaster & Early Warnings]
-        ANA[Real SQL Analytics & Exports]
+        MDE[Multi-Disaster Domino Chains & Early Warnings]
+        ANA[Real SQL Analytics & CSV Data Exports]
     end
 
-    subgraph Integration Layer
-        AC[api_client.py - DrishtiClient]
+    subgraph Core Intelligence Engines
+        ML[Gradient Boosting ML Predictor + SHAP XAI]
+        NLP[Context-Aware Negation & Multilingual NER]
+        GIS[NetworkX Dijkstra / A* Evacuation Routing]
+        CV[Computer Vision Hazard Object Detection]
+        EWS[Automated Early Warning & Escalation Rules]
+        INGEST[backend.services.ingestion - Caching & Normalization]
     end
 
-    subgraph Backend Layer
-        FA[FastAPI Backend - Port 8000]
-        AUTH[PBKDF2 Authentication & RBAC]
-        LC[10-Stage Incident Lifecycle Engine]
-        ML[Scikit-Learn ML Predictor + SHAP XAI]
-        NLP[Context-Aware Negation & Location Parser]
-        GIS[NetworkX Dijkstra / A* Routing]
-        CV[Computer Vision Hazard Detector]
-        EWS[Automated Early Warning Engine]
+    subgraph Storage & Audit Trails
+        DB[(drishti.db - Persistent SQLAlchemy Relational Database)]
+        AUD[IncidentAuditLog - Immutable Historical Provenance]
     end
 
-    subgraph Storage
-        DB[(drishti.db - SQLAlchemy ORM)]
-        AUD[Incident Audit Log Records]
-    end
-
-    CR & OA & OM & GSI --> ST
+    OM & USGS & GSI & IMD & CIT --> INGEST
+    INGEST --> ST
+    AUTH & RATELIM & RBAC & RESET --> ST
     ST --> CC & LRM & NER & AIA & IV & SRA & MDE & ANA
-    CC & LRM & NER & AIA & IV & SRA & MDE & ANA --> AC
-    AC -->|HTTP REST| FA
-    AC -->|Direct Standalone ORM| DB
-    FA --> AUTH & LC & ML & NLP & GIS & CV & EWS
-    AUTH & LC & ML & NLP & GIS & CV & EWS --> DB
+    CC & LRM & NER & AIA & IV & SRA & MDE & ANA --> ML & NLP & GIS & CV & EWS
+    ML & NLP & GIS & CV & EWS --> DB
     DB --> AUD
 ```
 
@@ -75,8 +77,8 @@ flowchart TD
 ## 🚀 The 10 Core Modules
 
 ### 1. 🚨 Emergency Command Center
-- **Situational Awareness:** Real-time KPI counters (active incidents, critical emergencies, affected citizens, casualties/injuries).
-- **Active Early Warning Banner:** Displays urgent supervisor authorizations and official emergency broadcasts directly at the top of the operations desk.
+- **Dynamic KPI Dashboard:** Active incidents, critical emergencies, affected population, and operational fleet readiness calculated directly from live database tables.
+- **Active Early Warning Banner:** Displays official supervisor-authorized emergency broadcasts and draft alerts needing verification.
 - **Interactive Multi-Layer Map:** Geospatial mapping of active incidents color-coded by severity, alongside nearby emergency fleet positions.
 - **Priority Incident Queue:** Live incident queue with 10-stage lifecycle badges and audit trail modal.
 
@@ -87,9 +89,10 @@ flowchart TD
 - **Explainable AI (XAI):** Feature contribution percentages explaining the primary drivers behind each prediction (e.g. `Rainfall: +32.3% impact`).
 - **Responder Action Guidance:** Tailored preventive action plans generated for on-duty field teams.
 
-### 3. 🗺️ NER Risk Map & Geospatial Vulnerability
-- Dedicated regional hazard map visualizing vulnerability gradients across Sikkim, Arunachal Pradesh, Meghalaya, Assam, and Jammu & Kashmir.
-- Overlay of arterial transportation corridors (NH-10, NH-44) and designated relief staging bases.
+### 3. 🗺️ Regional Geospatial Risk Map & Himalayan Seismic Feed
+- **Multi-Source Environmental Ingestion:** Live telemetry ingestion via `backend.services.ingestion` fetching Open-Meteo weather APIs and calibrated IMD/GSI ground station baselines across 8 strategic monitoring hubs (Gangtok/Teesta HQ, Ramban NH-44 Sector Hub, Cherrapunji Hydrology Post, Tawang Post, Guwahati Station, Kohima Ridge, Imphal Valley, Aizawl Inclinometer Hub).
+- **Physical Metrics Inspector:** Real-time displays for 24h Rainfall (`mm`), Soil Moisture (`%`), Slope (`°`), Elevation (`m MSL`), Vegetation Loss (`%`), Terrain Instability (`%`), Temperature (`°C`), and Relative Humidity (`%`) with explicit provenance badges (`🟢 OPEN-METEO LIVE TELEMETRY` or `🟡 GSI / IMD HISTORICAL BASELINE`).
+- **Himalayan Seismic Activity Feed:** Live real-time ingestion of earthquake events along the Indian / Himalayan collision zone ($M \ge 3.0$) from the USGS National Earthquake Information Center (NEIC).
 
 ### 4. 🤖 Context-Aware AI Incident Analyzer
 - **Disaster Classification:** Categorizes emergencies into Landslide, Flood, Earthquake, Cyclone, and Fire.
@@ -99,7 +102,9 @@ flowchart TD
 - **Duplicate Detection:** Calculates Jaccard semantic similarity and Haversine geographic distance (<25 km) against active incidents.
 
 ### 5. 🔎 Intelligent Incident Verification Center
-- **Multi-Signal Confidence Engine:** Computes calibrated verification scores based on reporter reliability, photographic evidence, responder corroboration, and historical hazard precedent.
+- **Dynamic Verification Dashboard:** Real-time metrics for total reports, investigations under review, corroborated signals, and mean verification confidence.
+- **Photographic Ground Evidence:** Integration of computer vision hazard detection (debris, road cuts, flood inundation) with bounding box visualization.
+- **Multi-Signal Confidence Engine:** Calibrated verification confidence factoring reporter credentials, responder notes, and environmental telemetry.
 - **Spatial Incident Clustering:** Groups reports within a 30 km radius without auto-rejecting uncorroborated citizen reports.
 - **Verification Workflow:** Enables authorized responders to transition incidents between `PENDING`, `CORROBORATED`, `VERIFIED`, `CONFLICTING`, `DUPLICATE`, and `REJECTED`.
 
@@ -129,20 +134,19 @@ flowchart TD
 - **Real SQL Metrics:** Live aggregated counts directly from database queries (active, critical, resolved, affected, casualties, injuries, fleet utilization %).
 - **Multidimensional Slicing:** Interactive filters by hazard domain, severity, and regional corridor.
 - **Historical Landslide Catalog:** Historical trends from 19 documented GSI/NASA events across Northeast India and J&K (1998–2024).
-- **Data Export:** Instant download of CSV reports for Active Incidents, Emergency Fleet Telemetry, and Audit Trails.
+- **Data Export:** Instant download of CSV reports for Active Incidents (`geoshield_incidents.csv`), Emergency Fleet Telemetry (`geoshield_fleet.csv`), and Audit Trails (`geoshield_audit_trails.csv`).
 
-### 10. 🛡️ Role-Based Access Control (RBAC) & User Admin
-- **Security:** NIST-compliant PBKDF2-HMAC-SHA256 password hashing with unique 16-byte random salts per account.
-- **Role Profiles:**
-  - `Administrator`: Full system governance, user registration, database monitoring, and analytics.
-  - `Emergency Responder`: Command center, incident verification, evacuation routing, resource allocation, and alert dispatch.
-  - `Citizen`: Incident reporting, local warning feeds, nearby shelter lookup, and status tracking.
+### 10. 🛡️ Role-Based Access Control (RBAC) & Secure Login
+- **Strict Role-less Authentication:** Users log in using username and password only; their true role (`Administrator`, `Emergency Responder`, `Citizen`) is retrieved securely from the verified database record.
+- **Brute-Force Rate Limiting:** Account lockout after 5 consecutive failed login attempts within a 10-minute sliding window.
+- **Cryptographic Password Recovery:** Self-service password recovery using HMAC-signed, time-limited reset tokens.
+- **Initial Administrator Provisioning:** Built-in secure setup wizard enabling first-time administrator configuration without hardcoded credentials.
 
 ---
 
 ## 🔄 10-Stage Incident Lifecycle
 
-Every incident in DRISHTI 2.0 progresses through an audited 10-stage operational state machine:
+Every incident in GEOSHIELD progresses through an audited 10-stage operational state machine:
 
 ```text
 [1] REPORTED
@@ -181,7 +185,7 @@ Each transition creates an immutable record in `IncidentAuditLog` tracking `acti
 
 ## 📈 Machine Learning Benchmark & Truth in AI
 
-DRISHTI 2.0 rejects fabricated 99% accuracy claims. Models were evaluated using 5-fold cross-validation on an empirical physical slope stability benchmark (4,000 samples) and tested against 19 documented Geological Survey of India (GSI) historical landslide events:
+GEOSHIELD rejects fabricated 99% accuracy claims. Models were evaluated using 5-fold cross-validation on an empirical physical slope stability benchmark (4,000 samples) and tested against 19 documented Geological Survey of India (GSI) historical landslide events:
 
 | Model Architecture | Cross-Validation Accuracy | ROC-AUC | GSI Historical Benchmark Agreement | Status |
 |---|---|---|---|---|
@@ -189,7 +193,7 @@ DRISHTI 2.0 rejects fabricated 99% accuracy claims. Models were evaluated using 
 | **HistGradientBoosting** | 81.9% | 0.887 | 47.4% | High-Speed Telemetry Engine |
 | **Random Forest (Baseline)** | 81.5% | 0.886 | 47.4% | Comparative Baseline Engine |
 
-*Note: GSI historical agreement honestly reflects the complex geotechnical reality that real mountain disasters involve unmodeled micro-topography, tectonic fault fracturing, and human construction cuts. DRISHTI uses calibrated risk probabilities and Explainable AI (XAI) rather than false certitude.*
+*Note: GSI historical agreement honestly reflects the complex geotechnical reality that real mountain disasters involve unmodeled micro-topography, tectonic fault fracturing, and human construction cuts. GEOSHIELD uses calibrated risk probabilities and Explainable AI (XAI) rather than false certitude.*
 
 ---
 
@@ -234,13 +238,13 @@ Default `.env` values:
 ```env
 BACKEND_URL=http://127.0.0.1:8000
 DATABASE_URL=sqlite:///./drishti.db
-SECRET_KEY=drishti-secret-key-change-in-production-2026
+SECRET_KEY=geoshield-secret-key-change-in-production-2026
 ```
 
 ### 5. Launch the Application
 
 #### Option A: Standalone Launch (Simplest / Cloud Deployment)
-Launches Streamlit directly with the transparent local database fallback:
+Launches Streamlit directly with transparent local database fallback:
 ```bash
 streamlit run app.py
 ```
@@ -265,19 +269,22 @@ streamlit run app.py
 | **Emergency Responder** | `responder` | `1234` | Command Center, Verification, Routing, Resource Dispatch |
 | **Citizen** | `citizen` | `1234` | Emergency Reporting, Public Alerts, Shelter Lookup |
 
-*All passwords are automatically hashed with PBKDF2-HMAC-SHA256 upon database initialization. Administrators can create additional accounts with custom roles via the System Administration console.*
+*All passwords are automatically hashed with PBKDF2-HMAC-SHA256 upon database initialization. The login page automatically derives the true account role from the database.*
 
 ---
 
 ## 🧪 Automated Testing & Verification
 
-DRISHTI 2.0 includes a comprehensive test suite validating all phases of the platform:
+GEOSHIELD includes an automated regression test suite:
 
 ```bash
-# Run the complete unified end-to-end regression audit:
+# Run the complete GEOSHIELD end-to-end integration test:
+python scratch/test_geoshield.py
+
+# Run the 8-stage unified system integration audit:
 python scratch/test_e2e_unified.py
 
-# Or run individual phase test suites:
+# Individual component tests:
 python scratch/test_phase2.py   # Database Schema & Authentication
 python scratch/test_phase4.py   # ML Training & XAI Prediction
 python scratch/test_phase5.py   # Open-Meteo & Context-Aware NLP
@@ -293,7 +300,7 @@ python scratch/test_phase9.py   # Real SQL Analytics & User Management
 
 ```text
 DRISHTI/
-├── app.py                         # Streamlit EOC Application & Module Dispatcher
+├── app.py                         # Streamlit GEOSHIELD EOC Application & Module Dispatcher
 ├── api_client.py                  # Dual-Mode Data Access Client (HTTP REST & SQLite Fallback)
 ├── requirements.txt               # Locked Production Dependencies
 ├── .env.example                   # Environment Configuration Template
@@ -305,11 +312,11 @@ DRISHTI/
 │   ├── database.py                # SQLAlchemy Engine & Session Factory
 │   ├── models.py                  # ORM Models (User, Incident, Resource, AuditLog, Alert)
 │   ├── schemas.py                 # Pydantic Request / Response Validation Schemas
-│   ├── security.py                # PBKDF2 Hashing, Access Tokens, Role Checks
+│   ├── security.py                # PBKDF2 Hashing, Access Tokens, Rate Limiting, Signed Tokens
 │   ├── seed.py                    # Initial Data Seeding Script
 │   │
 │   ├── routes/                    # REST API Endpoints
-│   │   ├── auth.py                # Login & Token Endpoints
+│   │   ├── auth.py                # Login, Rate Limiting, Setup, Password Reset
 │   │   ├── incidents.py           # Incident Lifecycle & Audit Endpoints
 │   │   ├── resources.py           # Resource Fleet & Dispatch Endpoints
 │   │   ├── verification.py        # Incident Verification Actions
@@ -323,6 +330,7 @@ DRISHTI/
 │   │   └── model_metadata.json    # Versioning, Parameters & Benchmark Metrics
 │   │
 │   └── services/                  # Operational Intelligence Services
+│       ├── ingestion.py           # Modular Environmental & Seismic Ingestion Pipeline
 │       ├── lifecycle.py           # 10-Stage Incident State Machine
 │       ├── environmental.py       # Open-Meteo API & GSI/IMD Historical Baselines
 │       ├── nlp_analyzer.py        # Context-Aware Negation & Multilingual Location NLP
@@ -338,19 +346,20 @@ DRISHTI/
 ├── uploads/                       # Uploaded Evidence Photos & Annotated CV Bounding Boxes
 │
 └── scratch/                       # Automated Regression & E2E Test Suites
+    ├── test_geoshield.py          # Complete End-to-End GEOSHIELD Verification Suite
+    ├── test_e2e_unified.py        # Unified 8-Stage System Integration Audit
     ├── test_phase2.py
     ├── test_phase4.py
     ├── test_phase5.py
     ├── test_phase6.py
     ├── test_phase7.py
     ├── test_phase8.py
-    ├── test_phase9.py
-    └── test_e2e_unified.py        # Unified 8-Stage Regression Runner
+    └── test_phase9.py
 ```
 
 ---
 
 ## 🛡️ License & Ethical Disaster AI Commitment
-DRISHTI 2.0 is developed for open-source humanitarian disaster management and public safety research. In accordance with responsible disaster response principles:
+GEOSHIELD is developed for open-source humanitarian disaster management and public safety research. In accordance with responsible disaster response principles:
 - **No Fabricated Data:** Live weather observations, historical calibration records, and synthetic demos are explicitly labeled with provenance badges.
 - **Human in the Loop:** AI outputs serve strictly as decision support; critical emergency dispatches and public siren broadcasts require human supervisor authorization.

@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .database import engine, Base
 from .migrations import migrate_add_must_change_password
-from .security import validate_security_config
+from .security import validate_security_config, is_production_env
 from .routes import (
     auth,
     incidents,
@@ -38,19 +38,27 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="DRISHTI 2.0 Backend API",
-    description="Disaster Response Intelligence & Situational Tracking Interface - Intelligent API Services",
+    title="GEOSHIELD 2.0 Backend API",
+    description="AI-Powered Geospatial Disaster Intelligence & Emergency Coordination API",
     version="2.0.0",
     lifespan=lifespan
 )
 
-# Enable CORS for Streamlit frontend and external deployment
+# Configure CORS from ALLOWED_ORIGINS (restricted in production, permissive in local dev)
+_raw_origins = os.getenv("ALLOWED_ORIGINS", "").strip()
+if _raw_origins:
+    _allowed_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+elif is_production_env():
+    _allowed_origins = ["https://drishti-noolgykldba2slvtxnj988.streamlit.app"]
+else:
+    _allowed_origins = ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_allowed_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Register routes

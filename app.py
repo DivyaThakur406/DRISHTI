@@ -40,6 +40,22 @@ from backend.services.ingestion import (
     ingest_live_seismic_feed,
     get_ingestion_pipeline_health
 )
+from backend.services.ingestion_v2 import (
+    ingest_all_hubs as ingest_all_hubs_v2,
+    ingest_forecast,
+    ingest_nasa_precipitation,
+    get_pipeline_health as get_pipeline_health_v2,
+    MONITORING_HUBS as MONITORING_HUBS_V2,
+)
+from backend.services.data_sources.open_meteo_client import (
+    fetch_daily_forecast,
+    fetch_current_weather,
+)
+from backend.services.data_sources.nasa_client import fetch_nasa_power_precipitation
+from backend.services.data_sources.copernicus_dem_client import fetch_elevation_open_meteo
+from backend.services.data_sources.nrsc_bhuvan_client import check_bhuvan_wms_connectivity
+from backend.services.data_sources.landslide_validator import validate_landslide_csv
+from backend.services.env_ml_connector import run_live_prediction, run_all_hub_predictions
 from PIL import Image
 
 
@@ -957,8 +973,30 @@ def recommend_resources(incident):
 # LOGIN PAGE
 # ============================================================
 
+def _validate_client_password(password: str, role: str) -> str | None:
+    """Client-side pre-validation matching backend password policy."""
+    if not password:
+        return "Password is required."
+    if role in ("Administrator", "Emergency Responder"):
+        if len(password) < 12:
+            return f"{role} passwords must be at least 12 characters long."
+        if not re.search(r"[A-Z]", password):
+            return f"{role} passwords must include at least one uppercase letter."
+        if not re.search(r"[a-z]", password):
+            return f"{role} passwords must include at least one lowercase letter."
+        if not re.search(r"[0-9]", password):
+            return f"{role} passwords must include at least one number."
+        if not re.search(r"[!@#$%^&*()_+\-=\[\]{};':\"\\|,.<>/?~`]", password):
+            return f"{role} passwords must include at least one special character."
+    else:
+        if len(password) < 8:
+            return "Citizen passwords must be at least 8 characters long."
+        if not re.search(r"[A-Za-z]", password) or not re.search(r"[0-9]", password):
+            return "Citizen passwords must include at least one letter and one number."
+    return None
+
+
 def login_page():
-    # 1. Check if master administrator setup is required
     setup_status = api_client.check_setup_status()
     admin_needed = not setup_status.get("admin_configured", True)
 
@@ -979,40 +1017,56 @@ def login_page():
         unsafe_allow_html=True
     )
 
-    # Initial Provisioning Wizard if database has no active administrator
+    if st.session_state.get("session_notice"):
+        st.warning(st.session_state.pop("session_notice"))
+
     if admin_needed:
-        st.warning("⚠️ **Security Setup Required:** No active Administrator account was detected in the database. Please configure the primary EOC Administrator account below.")
+        st.warning("⚠️ **Initial Security Setup Required:** No active Administrator account exists. Provision the primary EOC Administrator below.")
         with st.form("initial_admin_setup_form"):
             st.markdown("### 🛡️ Initial Administrator Provisioning")
             init_u = st.text_input("Administrator Username", value="admin")
-            init_p = st.text_input("Master Password", type="password", placeholder="Min 6 characters")
+            init_p = st.text_input(
+                "Master Password",
+                type="password",
+                placeholder="Min 12 chars: upper, lower, number & symbol",
+            )
+            init_p_confirm = st.text_input("Confirm Master Password", type="password")
             init_name = st.text_input("Commander / Officer Full Name", value="Chief Disaster Operations Officer")
             init_email = st.text_input("Official Command Email", value="admin@geoshield.gov.in")
             init_btn = st.form_submit_button("🚀 INITIALIZE MASTER ADMINISTRATOR", type="primary", use_container_width=True)
             if init_btn:
-                if not init_u or not init_p or len(init_p) < 4:
-                    st.error("Please enter a valid username and password (min 4 characters).")
+                pwd_err = _validate_client_password(init_p, "Administrator")
+                if not init_u.strip() or len(init_u.strip()) < 3:
+                    st.error("Username must be at least 3 characters.")
+                elif pwd_err:
+                    st.error(pwd_err)
+                elif init_p != init_p_confirm:
+                    st.error("Passwords do not match.")
                 else:
-                    res = api_client.setup_initial_admin({
-                        "username": init_u,
-                        "password": init_p,
-                        "full_name": init_name,
-                        "email": init_email
-                    })
+                    with st.spinner("Provisioning Administrator account..."):
+                        res = api_client.setup_initial_admin({
+                            "username": init_u.strip(),
+                            "password": init_p,
+                            "full_name": init_name,
+                            "email": init_email
+                        })
                     if res.get("success"):
-                        st.success(f"✓ Master Administrator '{init_u}' initialized with secure PBKDF2 password hashing!")
+                        st.success(f"✓ Master Administrator '{init_u.strip()}' initialized with PBKDF2-HMAC-SHA256 hashing!")
                         st.rerun()
                     else:
                         st.error(res.get("error", "Failed to initialize administrator."))
         return
 
-    # Standard Authenticated Entry Point
-    tab_login, tab_reset = st.tabs(["🔐 Secure Terminal Access", "🔄 Password Recovery"])
+    tab_login, tab_register, tab_reset = st.tabs([
+        "🔐 Secure Terminal Access",
+        "🆕 Citizen Registration",
+        "🔄 Password Recovery",
+    ])
 
     with tab_login:
         username = st.text_input(
-            "Username or Official Email",
-            placeholder="e.g. responder or admin",
+            "Username",
+            placeholder="Enter your GEOSHIELD username",
             key="login_user_input"
         )
 
@@ -1027,13 +1081,12 @@ def login_page():
                 key="login_pwd_input"
             )
 
-        rem_me = st.checkbox("Remember this workstation session (24h)", value=True, key="chk_rem_me")
-
+        st.checkbox("Maintain workstation session (24h token)", value=True, key="chk_rem_me")
         st.write("")
 
         if st.button("🛡️  ENTER GEOSHIELD", use_container_width=True, type="primary"):
             if not username.strip():
-                st.error("Please enter your username or registered email.")
+                st.error("Please enter your username.")
             elif not password:
                 st.error("Please enter your password.")
             else:
@@ -1043,23 +1096,60 @@ def login_page():
                 if auth_res.get("success"):
                     user_info = auth_res.get("user", {})
                     st.session_state.logged_in = True
-                    st.session_state.username = user_info.get("username", username)
-                    # User's actual role strictly loaded from backend account
-                    st.session_state.role = user_info.get("role", "Emergency Responder")
+                    st.session_state.username = user_info.get("username", username.strip().lower())
+                    st.session_state.role = user_info.get("role", "Citizen")
                     st.session_state.user_data = user_info
                     st.session_state.auth_token = auth_res.get("token")
+                    api_client.set_token(st.session_state.auth_token)
                     load_live_incidents(force_refresh=True)
                     load_live_resources(force_refresh=True)
-                    st.success(f"✓ Welcome back, {user_info.get('full_name', username)} ({user_info.get('role')})")
+                    st.success(f"✓ Authenticated as {user_info.get('full_name', username)} ({user_info.get('role')})")
                     st.rerun()
                 else:
                     st.error(auth_res.get("error", "Authentication failed. Please verify your credentials."))
 
+    with tab_register:
+        st.markdown("#### 🆕 Citizen Observer Registration")
+        st.caption("Register a Citizen account for disaster alerts, risk monitoring, and emergency reporting.")
+        with st.form("citizen_register_form"):
+            reg_u = st.text_input("Choose Username", placeholder="Min 3 characters")
+            reg_name = st.text_input("Full Name", placeholder="Your full name")
+            reg_email = st.text_input("Email Address", placeholder="name@example.com")
+            reg_org = st.text_input("Community / District", value="Community Observer Network")
+            reg_p = st.text_input("Password", type="password", placeholder="Min 8 chars with letter & number")
+            reg_p2 = st.text_input("Confirm Password", type="password")
+            reg_btn = st.form_submit_button("Create Citizen Account", type="primary", use_container_width=True)
+            if reg_btn:
+                pwd_err = _validate_client_password(reg_p, "Citizen")
+                if len(reg_u.strip()) < 3:
+                    st.error("Username must be at least 3 characters.")
+                elif pwd_err:
+                    st.error(pwd_err)
+                elif reg_p != reg_p2:
+                    st.error("Passwords do not match.")
+                else:
+                    with st.spinner("Creating Citizen account..."):
+                        reg_res = api_client.register_citizen({
+                            "username": reg_u.strip(),
+                            "password": reg_p,
+                            "full_name": reg_name.strip() or reg_u.strip(),
+                            "email": reg_email.strip(),
+                            "organization": reg_org.strip(),
+                        })
+                    if reg_res.get("success"):
+                        st.success(f"✓ Citizen account '{reg_u.strip().lower()}' created! Switch to Secure Terminal Access to sign in.")
+                    else:
+                        st.error(reg_res.get("error", "Registration failed."))
+
     with tab_reset:
         st.markdown("#### 🔑 Account Password Recovery")
-        st.caption("Self-service password recovery using cryptographically signed tokens.")
-        
-        reset_step = st.radio("Recovery Step", ["1. Request Recovery Token", "2. Submit New Password with Token"], horizontal=True)
+        st.caption("Self-service password recovery using cryptographically signed 15-minute tokens.")
+
+        reset_step = st.radio(
+            "Recovery Step",
+            ["1. Request Recovery Token", "2. Submit New Password with Token"],
+            horizontal=True
+        )
 
         if "1" in reset_step:
             reset_uname = st.text_input("Enter your account username", placeholder="e.g. responder", key="reset_user_req")
@@ -1067,39 +1157,102 @@ def login_page():
                 if not reset_uname.strip():
                     st.error("Please specify your username.")
                 else:
-                    res_tok = api_client.forgot_password(reset_uname)
+                    with st.spinner("Generating signed recovery token..."):
+                        res_tok = api_client.forgot_password(reset_uname)
                     if "reset_token" in res_tok:
                         st.success("✓ Recovery Token generated! (Valid for 15 minutes)")
                         st.code(res_tok["reset_token"])
                         st.info("Copy this token and proceed to Step 2 to set your new password.")
                     else:
-                        st.info(res_tok.get("message", "Recovery token issued if account exists."))
+                        st.info(res_tok.get("message", "If this account exists, a recovery token has been generated."))
         else:
             recov_tok = st.text_input("Paste Recovery Token", key="recov_token_input")
-            new_pwd = st.text_input("Enter New Password", type="password", key="recov_new_pwd")
+            col_rp1, col_rp2 = st.columns([3, 1])
+            with col_rp2:
+                show_rpwd = st.checkbox("Show", key="chk_show_reset_pwd")
+            with col_rp1:
+                new_pwd = st.text_input(
+                    "Enter New Password",
+                    type="text" if show_rpwd else "password",
+                    placeholder="Privileged roles: min 12 chars (Aa1!)",
+                    key="recov_new_pwd"
+                )
             if st.button("Confirm Password Reset", type="primary", key="btn_confirm_pwd_reset"):
-                if not recov_tok or not new_pwd:
+                if not recov_tok.strip() or not new_pwd:
                     st.error("Token and new password are required.")
-                elif len(new_pwd) < 4:
-                    st.error("New password must be at least 4 characters long.")
                 else:
-                    reset_res = api_client.reset_password(recov_tok, new_pwd)
+                    with st.spinner("Verifying token and updating password..."):
+                        reset_res = api_client.reset_password(recov_tok.strip(), new_pwd)
                     if reset_res.get("success"):
-                        st.success("✓ Password successfully reset! You can now log in.")
+                        st.success("✓ Password successfully reset! You can now sign in.")
                     else:
                         st.error(reset_res.get("error", "Failed to reset password."))
 
-    # Verified System Reference Credentials Expander
-    with st.expander("🛡️ Verified Role Accounts Reference (PBKDF2 Protected)"):
-        st.markdown(
-            """
-            - **Administrator:** `admin` | Password: `1234` *(Full EOC governance, User provisioning, System monitoring)*
-            - **Emergency Responder:** `responder` | Password: `1234` *(Command Center, Incident verification, GIS dispatch)*
-            - **Citizen:** `citizen` | Password: `1234` *(Emergency reporting, Warning broadcasts, Nearby shelters)*
-            
-            *Note: Roles are strictly enforced by the backend database. Password hashing uses PBKDF2-HMAC-SHA256 with rate limiting (lockout on 5 failed attempts).*
-            """
-        )
+
+def mandatory_password_change_page():
+    """Block dashboard access until a seeded/flagged account updates its password."""
+    user_data = st.session_state.get("user_data") or {}
+    role = st.session_state.get("role", "Citizen")
+    username = st.session_state.get("username", "")
+
+    st.markdown(
+        """
+        <div class="login-card">
+            <div class="login-logo">🔐 🛡️</div>
+            <div class="login-title">PASSWORD UPDATE REQUIRED</div>
+            <div class="login-sub">GEOSHIELD MANDATORY SECURITY ROTATION</div>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+    st.warning(
+        f"Account **{username}** (`{role}`) is flagged with `must_change_password=True`. "
+        "You must set a strong personal password before accessing GEOSHIELD operations."
+    )
+
+    if role in ("Administrator", "Emergency Responder"):
+        st.info("Policy: Minimum **12 characters**, including uppercase, lowercase, digit, and special character.")
+    else:
+        st.info("Policy: Minimum **8 characters**, including at least one letter and one digit.")
+
+    with st.form("mandatory_pwd_change_form"):
+        cur_p = st.text_input("Current Password", type="password")
+        show_new = st.checkbox("Show new password")
+        new_p = st.text_input("New Password", type="text" if show_new else "password")
+        new_p2 = st.text_input("Confirm New Password", type="text" if show_new else "password")
+        sub_btn = st.form_submit_button("Update Password & Continue", type="primary", use_container_width=True)
+
+        if sub_btn:
+            pwd_err = _validate_client_password(new_p, role)
+            if not cur_p:
+                st.error("Current password is required.")
+            elif pwd_err:
+                st.error(pwd_err)
+            elif new_p != new_p2:
+                st.error("New passwords do not match.")
+            else:
+                with st.spinner("Updating password..."):
+                    res = api_client.change_password(
+                        current_password=cur_p,
+                        new_password=new_p,
+                        token=st.session_state.get("auth_token"),
+                    )
+                if res.get("success"):
+                    user_data["must_change_password"] = False
+                    st.session_state.user_data = user_data
+                    st.success("✓ Password updated! Redirecting to your GEOSHIELD workspace...")
+                    st.rerun()
+                else:
+                    st.error(res.get("error", "Failed to update password."))
+
+    if st.button("↪ Logout", key="btn_logout_pending_change"):
+        api_client.logout(st.session_state.get("auth_token"))
+        st.session_state.logged_in = False
+        st.session_state.username = None
+        st.session_state.role = None
+        st.session_state.user_data = None
+        st.session_state.auth_token = None
+        st.rerun()
 
 
 # ============================================================
@@ -1107,40 +1260,12 @@ def login_page():
 # ============================================================
 
 def sidebar_navigation():
-
-    # Logo
-
     st.sidebar.markdown(
         """
-        <div style="
-            text-align:center;
-            padding:10px 0 5px 0;
-        ">
-
-            <div style="
-                font-size:36px;
-            ">
-                🛡️ 🌐
-            </div>
-
-            <div style="
-                font-size:23px;
-                font-weight:800;
-                letter-spacing:1.5px;
-                color:#f8fafc;
-            ">
-                GEOSHIELD
-            </div>
-
-            <div style="
-                font-size:10px;
-                letter-spacing:1px;
-                color:#00f0ff;
-                font-weight:700;
-            ">
-                GEOSPATIAL INTELLIGENCE
-            </div>
-
+        <div style="text-align:center; padding:10px 0 5px 0;">
+            <div style="font-size:36px;">🛡️ 🌐</div>
+            <div style="font-size:23px; font-weight:800; letter-spacing:1.5px; color:#f8fafc;">GEOSHIELD</div>
+            <div style="font-size:10px; letter-spacing:1px; color:#00f0ff; font-weight:700;">GEOSPATIAL INTELLIGENCE</div>
         </div>
         """,
         unsafe_allow_html=True
@@ -1148,60 +1273,22 @@ def sidebar_navigation():
 
     st.sidebar.divider()
 
-    # Logged-in user
-
     st.sidebar.markdown(
         f"""
-        <div style="
-            background:#102238;
-            border:1px solid #1d344d;
-            border-radius:12px;
-            padding:12px;
-            margin-bottom:10px;
-        ">
-
-            <div style="
-                color:#8fa9c2;
-                font-size:11px;
-            ">
-                LOGGED IN AS
-            </div>
-
-            <div style="
-                color:#f8fafc;
-                font-weight:700;
-                margin-top:3px;
-            ">
-                👤 {st.session_state.username}
-            </div>
-
-            <div style="
-                color:#7dd3fc;
-                font-size:12px;
-                margin-top:3px;
-            ">
-                {st.session_state.role}
-            </div>
-
+        <div style="background:#102238; border:1px solid #1d344d; border-radius:12px; padding:12px; margin-bottom:10px;">
+            <div style="color:#8fa9c2; font-size:11px;">LOGGED IN AS</div>
+            <div style="color:#f8fafc; font-weight:700; margin-top:3px;">👤 {st.session_state.username}</div>
+            <div style="color:#7dd3fc; font-size:12px; margin-top:3px;">{st.session_state.role}</div>
         </div>
         """,
         unsafe_allow_html=True
     )
 
-    # Navigation options based on user role
-    role = st.session_state.get("role", "Emergency Responder")
-    
-    if role == "Citizen":
+    role = st.session_state.get("role", "Citizen")
+
+    if role == "Administrator":
         available_pages = [
-            "Citizen Reports",
-            "Command Center",
-            "Multi-Disaster & Warnings",
-            "Landslide Risk Monitoring",
-            "NER Risk Map",
-            "Analytics"
-        ]
-    else:
-        available_pages = [
+            "Admin Governance & Users",
             "Command Center",
             "Multi-Disaster & Warnings",
             "Landslide Risk Monitoring",
@@ -1210,7 +1297,26 @@ def sidebar_navigation():
             "Incident Verification",
             "Resource Allocation",
             "Citizen Reports",
-            "Analytics"
+            "Analytics",
+            "Data Intelligence",
+        ]
+    elif role == "Emergency Responder":
+        available_pages = [
+            "Command Center",
+            "Multi-Disaster & Warnings",
+            "Landslide Risk Monitoring",
+            "NER Risk Map",
+            "AI Incident Analyzer",
+            "Incident Verification",
+            "Resource Allocation",
+            "Data Intelligence",
+        ]
+    else:
+        available_pages = [
+            "Citizen Reports",
+            "Multi-Disaster & Warnings",
+            "Landslide Risk Monitoring",
+            "NER Risk Map",
         ]
 
     st.sidebar.markdown("### NAVIGATION")
@@ -1223,7 +1329,6 @@ def sidebar_navigation():
 
     st.sidebar.divider()
 
-    # Dynamic backend connection status
     is_api = api_client.is_api_online
     status_color = "#102e24" if is_api else "#2e2410"
     status_border = "#1c5a40" if is_api else "#5a481c"
@@ -1232,16 +1337,7 @@ def sidebar_navigation():
 
     st.sidebar.markdown(
         f"""
-        <div style="
-            background:{status_color};
-            border:1px solid {status_border};
-            border-radius:10px;
-            padding:9px;
-            text-align:center;
-            color:{text_color};
-            font-size:12px;
-            font-weight:700;
-        ">
+        <div style="background:{status_color}; border:1px solid {status_border}; border-radius:10px; padding:9px; text-align:center; color:{text_color}; font-size:12px; font-weight:700;">
             {status_text}
         </div>
         """,
@@ -1256,21 +1352,14 @@ def sidebar_navigation():
         st.sidebar.success("Refreshed!")
         st.rerun()
 
-    # Logout
-
-    if st.sidebar.button(
-        "↪ Logout",
-        use_container_width=True
-    ):
-
+    if st.sidebar.button("↪ Logout", use_container_width=True):
+        api_client.logout(st.session_state.get("auth_token"))
         st.session_state.logged_in = False
-
         st.session_state.username = None
-
         st.session_state.role = None
-
+        st.session_state.user_data = None
+        st.session_state.auth_token = None
         st.session_state.last_analysis = None
-
         st.rerun()
 
     return page
@@ -2165,6 +2254,11 @@ def landslide_risk_monitoring():
                     f"**Genuine Historical Validation:** Evaluated on {hist_meta.get('sample_size', 0)} historical landslide events "
                     f"from {hist_meta.get('source')}. Exact 4-class agreement accuracy: **{hist_meta.get('accuracy', 0):.2%}**."
                 )
+                st.caption(
+                    "⚠️ **Model Scope & Limitations:** Outputs represent statistical susceptibility estimates "
+                    "(Low / Moderate / High / Critical [Very High Risk]) from 7 geotechnical & hydrological features — "
+                    "not confirmed disaster events. Always corroborate with field verification and live sensor telemetry."
+                )
 
         # RISK TREND
         st.session_state.landslide_risk_history.append({
@@ -2360,29 +2454,181 @@ def ner_landslide_risk_map():
 
     risk_data = pd.DataFrame(rows)
 
-    st.markdown('<div class="section-title">📍 Regional Risk Inspector</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">📍 Regional Risk & Multi-Layer GIS Inspector</div>', unsafe_allow_html=True)
+
+    col_f1, col_f2 = st.columns([1, 2])
+    with col_f1:
+        corridor_filter = st.selectbox(
+            "Corridor / Zone Filter",
+            ["All Monitored Regions", "Northeast India", "Jammu & Kashmir"],
+            key="gis_corridor_filter"
+        )
+    if corridor_filter == "Northeast India":
+        filtered_risk_data = risk_data[risk_data["Region"] != "Jammu & Kashmir"]
+    elif corridor_filter == "Jammu & Kashmir":
+        filtered_risk_data = risk_data[risk_data["Region"] == "Jammu & Kashmir"]
+    else:
+        filtered_risk_data = risk_data
+
+    if filtered_risk_data.empty:
+        filtered_risk_data = risk_data
+
+    with col_f2:
+        active_layers = st.multiselect(
+            "Interactive GIS Layers",
+            [
+                "Monitoring Hubs & Risk",
+                "Active Incidents",
+                "Emergency Resources",
+                "Historical Landslides",
+                "USGS Earthquakes",
+            ],
+            default=["Monitoring Hubs & Risk", "Active Incidents", "Emergency Resources", "Historical Landslides"],
+            key="gis_active_layers",
+        )
 
     selected_map_region = st.selectbox(
         "Select a monitored region to inspect",
-        risk_data["Region"].tolist(),
+        filtered_risk_data["Region"].tolist(),
         key="ner_map_region"
     )
 
-    selected = risk_data[risk_data["Region"] == selected_map_region].iloc[0]
+    selected = filtered_risk_data[filtered_risk_data["Region"] == selected_map_region].iloc[0]
     selected_metrics = active_env_details[selected_map_region]
 
     c1, c2, c3, c4 = st.columns(4)
     with c1:
         st.metric("PREDICTED RISK SCORE", f'{float(selected["Risk Score"]):.1f} / 100')
     with c2:
-        st.metric("RISK CLASSIFICATION", selected["Risk Level"])
+        rl_display = "CRITICAL (Very High Risk)" if selected["Risk Level"] == "CRITICAL" else selected["Risk Level"]
+        st.metric("RISK CLASSIFICATION", rl_display)
     with c3:
         st.metric("EARLY WARNING STATUS", selected["Early Warning"])
     with c4:
         st.metric("MONITORING HUB", selected["Station"])
 
-    map_points = risk_data.rename(columns={"Latitude": "lat", "Longitude": "lon"})[["lat", "lon"]]
-    st.map(map_points, zoom=5)
+    seismic_events = ingest_live_seismic_feed(min_magnitude=3.0)
+
+    # Build interactive multi-layer Plotly geo map
+    try:
+        import plotly.graph_objects as go
+        fig_gis = go.Figure()
+
+        if "Monitoring Hubs & Risk" in active_layers:
+            color_map = {"LOW": "#22c55e", "MODERATE": "#eab308", "HIGH": "#f97316", "CRITICAL": "#ef4444"}
+            fig_gis.add_trace(go.Scattergeo(
+                lat=filtered_risk_data["Latitude"],
+                lon=filtered_risk_data["Longitude"],
+                text=[
+                    f"<b>{r['Region']}</b> ({r['Station']})<br>Risk: {r['Risk Level']} ({r['Risk Score']:.1f}/100)<br>Source: {r['Data Source']}"
+                    for _, r in filtered_risk_data.iterrows()
+                ],
+                hoverinfo="text",
+                mode="markers+text",
+                textposition="top center",
+                textfont=dict(size=10, color="#e2e8f0"),
+                marker=dict(
+                    size=[max(11, float(s) * 0.22) for s in filtered_risk_data["Risk Score"]],
+                    color=[color_map.get(lvl, "#38bdf8") for lvl in filtered_risk_data["Risk Level"]],
+                    line=dict(width=1.5, color="#ffffff"),
+                    opacity=0.9,
+                ),
+                name="Monitoring Hubs",
+            ))
+
+        if "Active Incidents" in active_layers:
+            incs = [i for i in st.session_state.get("incidents", []) if i.get("latitude") and i.get("longitude")]
+            if incs:
+                fig_gis.add_trace(go.Scattergeo(
+                    lat=[float(i["latitude"]) for i in incs],
+                    lon=[float(i["longitude"]) for i in incs],
+                    text=[
+                        f"<b>{i.get('incident_code', 'INC')}</b>: {i.get('title', '')}<br>Severity: {i.get('severity')} | Status: {i.get('status')}"
+                        for i in incs
+                    ],
+                    hoverinfo="text",
+                    mode="markers",
+                    marker=dict(size=11, symbol="triangle-up", color="#f43f5e", line=dict(width=1, color="#fff")),
+                    name="Active Incidents",
+                ))
+
+        if "Emergency Resources" in active_layers:
+            ress = [r for r in st.session_state.get("resources", []) if r.get("latitude") and r.get("longitude")]
+            if ress:
+                fig_gis.add_trace(go.Scattergeo(
+                    lat=[float(r["latitude"]) for r in ress],
+                    lon=[float(r["longitude"]) for r in ress],
+                    text=[
+                        f"<b>{r.get('name', '')}</b> ({r.get('resource_type', '')})<br>Status: {r.get('status')} | Avail: {r.get('available_capacity', 0)}"
+                        for r in ress
+                    ],
+                    hoverinfo="text",
+                    mode="markers",
+                    marker=dict(size=9, symbol="square", color="#38bdf8", line=dict(width=1, color="#fff")),
+                    name="Emergency Resources",
+                ))
+
+        if "Historical Landslides" in active_layers:
+            csv_path = os.path.join(os.path.dirname(__file__), "data", "historical_landslides_india.csv")
+            if os.path.exists(csv_path):
+                df_hist = pd.read_csv(csv_path)
+                if {"latitude", "longitude"}.issubset(df_hist.columns):
+                    df_hist_clean = df_hist.dropna(subset=["latitude", "longitude"]).head(150)
+                    fig_gis.add_trace(go.Scattergeo(
+                        lat=df_hist_clean["latitude"],
+                        lon=df_hist_clean["longitude"],
+                        text=[
+                            f"<b>Historical Landslide</b><br>{row.get('location', row.get('state', 'India'))} ({row.get('date', 'N/A')})"
+                            for _, row in df_hist_clean.iterrows()
+                        ],
+                        hoverinfo="text",
+                        mode="markers",
+                        marker=dict(size=6, symbol="diamond", color="#a855f7", opacity=0.75),
+                        name="Historical Landslides",
+                    ))
+
+        if "USGS Earthquakes" in active_layers and seismic_events:
+            eq_pts = [e for e in seismic_events if e.get("latitude") is not None and e.get("longitude") is not None]
+            if eq_pts:
+                fig_gis.add_trace(go.Scattergeo(
+                    lat=[float(e["latitude"]) for e in eq_pts],
+                    lon=[float(e["longitude"]) for e in eq_pts],
+                    text=[
+                        f"<b>{e.get('title', 'Earthquake')}</b><br>Mw {e.get('magnitude')} | Depth {e.get('depth_km')} km"
+                        for e in eq_pts
+                    ],
+                    hoverinfo="text",
+                    mode="markers",
+                    marker=dict(size=10, symbol="star", color="#facc15", line=dict(width=1, color="#000")),
+                    name="USGS Earthquakes",
+                ))
+
+        center_lat = float(selected["Latitude"])
+        center_lon = float(selected["Longitude"])
+        fig_gis.update_geos(
+            scope="asia",
+            center=dict(lat=center_lat, lon=center_lon),
+            projection_scale=5.5 if corridor_filter == "All Monitored Regions" else 9.0,
+            showland=True,
+            landcolor="#0f233a",
+            showocean=True,
+            oceancolor="#07111f",
+            showcountries=True,
+            countrycolor="#334155",
+            showsubunits=True,
+            subunitcolor="#1e3a5f",
+            bgcolor="#07111f",
+        )
+        fig_gis.update_layout(
+            height=480,
+            margin=dict(l=0, r=0, t=10, b=0),
+            paper_bgcolor="#07111f",
+            legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, font=dict(color="#e2e8f0")),
+        )
+        st.plotly_chart(fig_gis, use_container_width=True)
+    except Exception:
+        map_points = filtered_risk_data.rename(columns={"Latitude": "lat", "Longitude": "lon"})[["lat", "lon"]]
+        st.map(map_points, zoom=5)
 
     st.markdown('<div class="section-title">🌦️ Monitored Physical Telemetry</div>', unsafe_allow_html=True)
     st.markdown(f"**Data Provenance:** `{selected_metrics['badge']}` &nbsp;|&nbsp; *{selected_metrics['note']}*")
@@ -4220,119 +4466,553 @@ def analytics():
                     else:
                         st.error(create_res.get("error", "Failed to create user."))
     # ============================================================
+
+def data_intelligence_dashboard():
+    import time
+    from datetime import datetime, timezone
+
+    st.markdown("""
+    <div style="background:linear-gradient(135deg,#0a1628 0%,#0d2137 100%);
+         border-bottom:2px solid #0e4d8c; padding:24px 28px 20px;">
+      <div style="font-size:28px; font-weight:800; color:#f8fafc; letter-spacing:1.5px;">
+        🛰️ DATA INTELLIGENCE CENTRE
+      </div>
+      <div style="color:#7dd3fc; font-size:13px; margin-top:4px;">
+        Real-time status of all integrated environmental data pipelines
+      </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.write("")
+
+    # ================================================================
+    # SECTION 1 – PIPELINE HEALTH
+    # ================================================================
+    st.markdown("### 📡 Data Source Status")
+
+    STATUS_COLORS = {
+        "INTEGRATED":             ("#052e1a", "#1a7a44", "#86efac", "🟢 LIVE"),
+        "PARTIAL":                ("#1a2e05", "#4a7a1a", "#bef264", "🔵 PARTIAL"),
+        "PENDING":                ("#2e1a05", "#7a4a1a", "#fde68a", "🟡 PENDING"),
+        "PENDING_CREDENTIALS":    ("#2e1a05", "#7a4a1a", "#fde68a", "🔑 NEEDS AUTH"),
+        "DOCUMENTED":             ("#1a1a2e", "#3d3d7a", "#a5b4fc", "📋 DOCUMENTED"),
+        "UNAVAILABLE":            ("#2e0a0a", "#7a1a1a", "#fca5a5", "🔴 UNAVAILABLE"),
+    }
+
+    try:
+        health = get_pipeline_health_v2()
+        sources = health.get("sources", {})
+
+        col1, col2 = st.columns(2)
+        source_items = list(sources.items())
+        mid = (len(source_items) + 1) // 2
+
+        for col, items in [(col1, source_items[:mid]), (col2, source_items[mid:])]:
+            with col:
+                for src_key, src_info in items:
+                    status = src_info.get("status", "UNAVAILABLE")
+                    bg, border, text, label = STATUS_COLORS.get(status, STATUS_COLORS["UNAVAILABLE"])
+                    auth = src_info.get("auth", "—")
+                    ttl = src_info.get("ttl_seconds")
+                    note = src_info.get("note", "")
+                    ttl_txt = f"{ttl//60} min cache" if ttl else "No cache"
+                    readable = src_key.replace("_", " ").title()
+                    st.markdown(f"""
+                    <div style="background:{bg}; border:1px solid {border}; border-radius:10px;
+                         padding:12px 14px; margin-bottom:8px;">
+                      <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <span style="color:#f8fafc; font-weight:700; font-size:13px;">{readable}</span>
+                        <span style="background:{border}; color:{text}; font-size:11px;
+                               font-weight:700; padding:2px 8px; border-radius:6px;">{label}</span>
+                      </div>
+                      <div style="color:#8fa9c2; font-size:11px; margin-top:5px;">
+                        🔑 Auth: {auth} &nbsp;|&nbsp; ⏱️ {ttl_txt}
+                        {"&nbsp;|&nbsp; ℹ️ " + note if note else ""}
+                      </div>
+                    </div>
+                    """, unsafe_allow_html=True)
+    except Exception as e:
+        st.warning(f"Could not load pipeline health: {e}")
+
+    st.divider()
+
+    # ================================================================
+    # SECTION 2 – LIVE HUB OBSERVATIONS
+    # ================================================================
+    st.markdown("### 🌍 Live Regional Observations")
+
+    with st.spinner("Fetching live observations from all monitoring hubs..."):
+        try:
+            all_obs = ingest_all_hubs_v2()
+        except Exception as e:
+            all_obs = []
+            st.error(f"Hub ingestion failed: {e}")
+
+    if all_obs:
+        # Summary metrics row
+        live_count = sum(1 for o in all_obs if o.get("data_type") == "LIVE")
+        partial_count = sum(1 for o in all_obs if o.get("data_type") == "PARTIAL_LIVE")
+        hist_count = len(all_obs) - live_count - partial_count
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Hubs Monitored", len(all_obs))
+        c2.metric("🟢 Live", live_count)
+        c3.metric("🔵 Partial", partial_count)
+        c4.metric("🟡 Historical", hist_count)
+
+        st.write("")
+
+        for obs in all_obs:
+            region = obs.get("region", "?")
+            badge  = obs.get("provenance_badge", "?")
+            dt     = obs.get("data_type", "?")
+            ts     = obs.get("fetched_at", "?")
+            meas   = obs.get("measurements", {})
+            station = obs.get("station_name", "")
+
+            # Choose card border colour by data type
+            border_col = "#1a7a44" if dt == "LIVE" else "#2d5a7a" if dt == "PARTIAL_LIVE" else "#5a4a1a"
+
+            with st.expander(f"{badge}  —  {region} ({station})", expanded=False):
+                st.markdown(f"""
+                <div style="display:flex; gap:12px; margin-bottom:10px; flex-wrap:wrap;">
+                  <span style="background:#0d2137; border:1px solid {border_col}; border-radius:6px;
+                       color:#7dd3fc; font-size:11px; padding:3px 10px;">
+                    🕐 {ts}
+                  </span>
+                  <span style="background:#0d2137; border:1px solid #1d344d; border-radius:6px;
+                       color:#8fa9c2; font-size:11px; padding:3px 10px;">
+                    Data: {dt}
+                  </span>
+                </div>
+                """, unsafe_allow_html=True)
+
+                cols = st.columns(4)
+                fields = [
+                    ("🌧️ Rainfall 24h", "rainfall_24h_mm", "mm"),
+                    ("💧 Soil Moisture", "soil_moisture_0_9cm_pct", "%"),
+                    ("🌡️ Temperature", "temperature_2m_c", "°C"),
+                    ("💨 Wind Speed", "wind_speed_10m_kmh", "km/h"),
+                    ("⛰️ Elevation", "elevation_m", "m"),
+                    ("📐 Slope", "slope_deg", "°"),
+                    ("🌱 Veg. Loss", "vegetation_loss_pct", "%"),
+                    ("⚠️ Instability", "terrain_instability_pct", "%"),
+                ]
+                for idx, (label, key, unit) in enumerate(fields):
+                    val = meas.get(key)
+                    display = f"{val} {unit}" if val is not None else "N/A"
+                    cols[idx % 4].metric(label, display)
+
+                # Source log
+                source_log = obs.get("source_log", [])
+                if source_log:
+                    st.markdown("**Source attribution:**")
+                    for s in source_log:
+                        col_badge = "🟢" if s["type"] == "LIVE" else "🟡"
+                        st.caption(f"{col_badge} `{s['field']}` → {s['source']} ({s['type']})")
+
+                # Caveats
+                for cav in obs.get("data_caveats", []):
+                    st.caption(f"⚠️ {cav}")
+
+    st.divider()
+
+    # ================================================================
+    # SECTION 3 – OPEN-METEO FORECAST PREVIEW
+    # ================================================================
+    st.markdown("### 📅 7-Day Forecast Explorer")
+
+    sel_region = st.selectbox(
+        "Select monitoring hub for forecast:",
+        [h["region"] for h in MONITORING_HUBS_V2],
+        key="data_intel_forecast_region"
+    )
+    hub_sel = next(h for h in MONITORING_HUBS_V2 if h["region"] == sel_region)
+
+    with st.spinner(f"Loading 7-day forecast for {sel_region}..."):
+        try:
+            fc = fetch_daily_forecast(hub_sel["lat"], hub_sel["lon"], days=7)
+        except Exception as e:
+            fc = {"status": "UNAVAILABLE", "error": str(e)}
+
+    if fc.get("status") == "LIVE":
+        daily = fc.get("daily", [])
+        if daily:
+            df_fc = pd.DataFrame(daily)
+            df_fc = df_fc.rename(columns={
+                "date": "Date",
+                "temperature_max_c": "Max Temp (°C)",
+                "temperature_min_c": "Min Temp (°C)",
+                "precipitation_total_mm": "Total Rain (mm)",
+                "precipitation_probability_max_pct": "Rain Prob (%)",
+                "wind_speed_max_kmh": "Wind Max (km/h)",
+            })
+            show_cols = ["Date", "Max Temp (°C)", "Min Temp (°C)", "Total Rain (mm)", "Rain Prob (%)", "Wind Max (km/h)"]
+            st.dataframe(df_fc[[c for c in show_cols if c in df_fc.columns]], use_container_width=True)
+
+            # Simple bar chart of rainfall
+            if "Total Rain (mm)" in df_fc.columns:
+                st.bar_chart(df_fc.set_index("Date")["Total Rain (mm)"])
+
+        st.caption(f"Source: {fc.get('source')} | Fetched: {fc.get('fetched_at')} | License: {fc.get('license')}")
+    else:
+        st.warning(f"Forecast unavailable: {fc.get('error', 'Unknown error')}")
+        st.info("Open-Meteo forecast requires internet access. Status: " + fc.get("status", "?"))
+
+    st.divider()
+
+    # ================================================================
+    # SECTION 4 – NASA POWER PRECIPITATION
+    # ================================================================
+    st.markdown("### 🛰️ NASA POWER Precipitation (GPM IMERG-derived)")
+
+    nasa_region = st.selectbox(
+        "Region for NASA precipitation:",
+        [h["region"] for h in MONITORING_HUBS_V2],
+        key="data_intel_nasa_region"
+    )
+    hub_nasa = next(h for h in MONITORING_HUBS_V2 if h["region"] == nasa_region)
+
+    with st.spinner(f"Querying NASA POWER API for {nasa_region}..."):
+        try:
+            nasa = fetch_nasa_power_precipitation(hub_nasa["lat"], hub_nasa["lon"], days_back=10)
+        except Exception as e:
+            nasa = {"status": "UNAVAILABLE", "error": str(e)}
+
+    if nasa.get("status") in ("LIVE", "PARTIAL"):
+        avg = nasa.get("average_precipitation_mm_day")
+        valid = nasa.get("valid_records", 0)
+        st.success(f"✅ NASA POWER API connected — {valid} valid records, avg {avg} mm/day")
+        st.caption(nasa.get("data_note", ""))
+
+        daily_nasa = nasa.get("daily", [])
+        if daily_nasa:
+            df_nasa = pd.DataFrame(daily_nasa)
+            df_nasa = df_nasa[["date", "precipitation_mm_day", "temperature_2m_c", "relative_humidity_pct"]]
+            df_nasa.columns = ["Date", "Precipitation (mm/day)", "Temperature (°C)", "Humidity (%)"]
+            st.dataframe(df_nasa, use_container_width=True)
+            st.bar_chart(df_nasa.set_index("Date")["Precipitation (mm/day)"])
+
+        st.caption(f"Source: {nasa.get('source')} | License: {nasa.get('license')}")
+    else:
+        status = nasa.get("status", "UNAVAILABLE")
+        err = nasa.get("error", "Unknown")
+        note = nasa.get("note", "")
+        st.warning(f"NASA POWER: {status} — {err}")
+        if note:
+            st.info(note)
+        st.markdown("""
+        **About NASA POWER:**
+        - Public REST API, no authentication required.
+        - Delivers GPM IMERG satellite-corrected precipitation.
+        - Accessible from public internet (may be blocked in sandboxed environments).
+        - URL: https://power.larc.nasa.gov/api/temporal/daily/point
+        """)
+
+    st.divider()
+
+    # ================================================================
+    # SECTION 5 – HISTORICAL LANDSLIDE DATASET
+    # ================================================================
+    st.markdown("### 📂 Historical Landslide Dataset Validation")
+
+    with st.spinner("Validating historical landslide CSV..."):
+        try:
+            report = validate_landslide_csv()
+        except Exception as e:
+            report = {"status": "ERROR", "error": str(e)}
+
+    status_txt = report.get("status", "ERROR")
+    if status_txt == "PASS":
+        st.success(f"✅ Dataset VALID — {report.get('records_valid')} records, no issues detected.")
+    elif status_txt == "WARNINGS":
+        st.warning(f"⚠️ {report.get('records_with_issues')} record(s) with issues. {report.get('records_valid')} valid records.")
+    else:
+        st.error(f"Dataset error: {report.get('error', status_txt)}")
+
+    if report.get("records_valid"):
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Total Records", report.get("records_total", 0))
+        c2.metric("Valid Records", report.get("records_valid", 0))
+        c3.metric("NE India + J&K", report.get("ne_jk_coverage", 0))
+        c4.metric("Critical Events", report.get("critical_events", 0))
+
+        st.caption(f"**Provenance:** {report.get('provenance', '')}")
+        st.caption(f"**License:** {report.get('licensing', '')}")
+
+        if report.get("issues"):
+            with st.expander(f"⚠️ {len(report['issues'])} issue(s) found — click to review"):
+                for issue in report["issues"]:
+                    st.markdown(f"- Row {issue.get('row')}, Event `{issue.get('event_id')}`: {', '.join(issue.get('problems', []))}")
+
+    st.divider()
+
+    # ================================================================
+    # SECTION 6 – NRSC/BHUVAN STATUS
+    # ================================================================
+    st.markdown("### 🗺️ NRSC / Bhuvan Geospatial Platform")
+
+    with st.spinner("Testing Bhuvan WMS connectivity..."):
+        try:
+            bhuvan = check_bhuvan_wms_connectivity()
+        except Exception as e:
+            bhuvan = {"status": "ERROR", "error": str(e)}
+
+    bstatus = bhuvan.get("status", "UNREACHABLE")
+    if bstatus == "REACHABLE":
+        st.success(f"🟢 Bhuvan WMS reachable — HTTP {bhuvan.get('http_status')}")
+    else:
+        st.warning(f"🟡 Bhuvan WMS: {bstatus} — {bhuvan.get('error', bhuvan.get('note', ''))}")
+
+    st.info(bhuvan.get("note", ""))
+
+    st.markdown("""
+    | Dataset | Access | Status | Relevance |
+    |---------|--------|--------|-----------|
+    | LULC 2015–16 (Land Use) | WMS (Free) | 📋 Planned | Landslide susceptibility feature |
+    | GSI Geological Map | Shapefile download | 📋 Planned | Fault lines, rock type |
+    | SRTM 30m DEM (Bhuvan) | Download | ✅ Alternative integrated (Open-Elevation) | Elevation/slope |
+    | Sentinel-1 SAR | ESA auth required | 🔑 Pending credentials | Damage mapping |
+    | NBSS Soil Database | Institutional access | 🔒 Restricted | Soil composition ML feature |
+    """)
+
+    st.divider()
+
+    # ================================================================
+    # SECTION 7 – LIVE ML PREDICTIONS
+    # ================================================================
+    st.markdown("### 🤖 Live ML Landslide Risk Predictions (from real environmental data)")
+
+    if st.button("🔄 Run Live Predictions for All Hubs", key="run_live_preds"):
+        with st.spinner("Running ML predictions using live environmental data..."):
+            try:
+                preds = run_all_hub_predictions()
+            except Exception as e:
+                preds = []
+                st.error(f"Prediction error: {e}")
+
+        if preds:
+            risk_colors = {
+                "CRITICAL": "#7f1d1d",
+                "HIGH":     "#451a03",
+                "MODERATE": "#1c1917",
+                "LOW":      "#052e1a",
+            }
+            risk_text = {
+                "CRITICAL": "#fca5a5",
+                "HIGH":     "#fde68a",
+                "MODERATE": "#d1d5db",
+                "LOW":      "#86efac",
+            }
+
+            for pred in preds:
+                region = pred.get("region", "?")
+                if pred.get("status") == "PREDICTION_SKIPPED":
+                    st.warning(f"⏭️ {region}: Skipped — {pred.get('reason')}")
+                    continue
+
+                rl = pred.get("risk_level", "LOW")
+                score = pred.get("risk_score", 0)
+                dt = pred.get("data_type", "?")
+                bg = risk_colors.get(rl, "#0d1b2a")
+                tc = risk_text.get(rl, "#f8fafc")
+                provenance = pred.get("feature_provenance", {})
+
+                live_feats = [k for k, v in provenance.items() if v == "LIVE"]
+                hist_feats = [k for k, v in provenance.items() if "HISTORICAL" in str(v)]
+
+                st.markdown(f"""
+                <div style="background:{bg}; border-left:4px solid {tc}; border-radius:8px;
+                     padding:12px 16px; margin-bottom:8px;">
+                  <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span style="color:{tc}; font-weight:800; font-size:14px;">{region}</span>
+                    <span style="color:{tc}; font-size:13px; font-weight:700;">
+                      {rl} — {score}/100
+                    </span>
+                  </div>
+                  <div style="color:#8fa9c2; font-size:11px; margin-top:4px;">
+                    Data type: {dt} &nbsp;|&nbsp;
+                    Live features: {', '.join(live_feats) if live_feats else 'None'} &nbsp;|&nbsp;
+                    Historical fallback: {', '.join(hist_feats) if hist_feats else 'None'}
+                  </div>
+                  {"".join(f'<div style=\"color:#fde68a; font-size:11px;\">⚠️ {c}</div>' for c in pred.get('data_caveats', []))}
+                </div>
+                """, unsafe_allow_html=True)
+    else:
+        st.info("Click the button above to run live landslide risk predictions using real Open-Meteo, NASA POWER, and terrain data.")
+
+
+# ============================================================
+# ADMINISTRATOR GOVERNANCE & USER MANAGEMENT
+# ============================================================
+
+def admin_governance_panel():
+    if st.session_state.get("role") != "Administrator":
+        st.error("Access denied: Administrator role required.")
+        return
+
+    st.markdown("## 🛡️ Administrator Governance & System Configuration")
+    st.caption("Manage GEOSHIELD users, enforce role-based access control, and inspect security & system status.")
+
+    token = st.session_state.get("auth_token")
+    users = api_client.get_users(token=token)
+    incidents = st.session_state.get("incidents", [])
+    resources = st.session_state.get("resources", [])
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Registered Users", len(users))
+    c2.metric("Active Users", sum(1 for u in users if u.get("is_active")))
+    c3.metric("Tracked Incidents", len(incidents))
+    c4.metric("Emergency Resources", len(resources))
+
+    tab_users, tab_create, tab_config = st.tabs([
+        "👥 User Management",
+        "➕ Provision Account",
+        "⚙️ Security & System Configuration",
+    ])
+
+    with tab_users:
+        if not users:
+            st.info("No users returned (verify Administrator session).")
+        else:
+            df_u = pd.DataFrame([
+                {
+                    "ID": u.get("id"),
+                    "Username": u.get("username"),
+                    "Role": u.get("role"),
+                    "Full Name": u.get("full_name"),
+                    "Organization": u.get("organization"),
+                    "Active": u.get("is_active"),
+                    "Must Change Password": u.get("must_change_password", False),
+                }
+                for u in users
+            ])
+            st.dataframe(df_u, use_container_width=True, hide_index=True)
+
+            st.markdown("#### Account Activation Controls")
+            selectable = [u for u in users if u.get("username") != st.session_state.get("username")]
+            if selectable:
+                target_u = st.selectbox(
+                    "Select User Account",
+                    selectable,
+                    format_func=lambda x: f"{x['username']} ({x['role']}) — {'Active' if x['is_active'] else 'Inactive'}",
+                    key="admin_toggle_user_select"
+                )
+                col_a1, col_a2 = st.columns(2)
+                with col_a1:
+                    if st.button("Activate Account", disabled=bool(target_u.get("is_active")), key="btn_activate_user"):
+                        res = api_client.toggle_user_status(target_u["id"], True, token=token)
+                        if res.get("success"):
+                            st.success(f"Activated '{target_u['username']}'.")
+                            st.rerun()
+                        else:
+                            st.error(res.get("error", "Failed to activate user."))
+                with col_a2:
+                    if st.button("Deactivate Account", disabled=not bool(target_u.get("is_active")), key="btn_deactivate_user"):
+                        res = api_client.toggle_user_status(target_u["id"], False, token=token)
+                        if res.get("success"):
+                            st.warning(f"Deactivated '{target_u['username']}'.")
+                            st.rerun()
+                        else:
+                            st.error(res.get("error", "Failed to deactivate user."))
+
+    with tab_create:
+        st.markdown("#### Provision New GEOSHIELD Account")
+        st.caption("Administrator and Emergency Responder accounts require >= 12 characters with upper, lower, digit, and special character.")
+        with st.form("admin_provision_user_form"):
+            nu = st.text_input("Username", placeholder="Min 3 characters")
+            nr = st.selectbox("Role", ["Emergency Responder", "Administrator", "Citizen"])
+            npwd = st.text_input("Initial Password", type="password", placeholder="Strong password required")
+            nname = st.text_input("Full Name")
+            nemail = st.text_input("Official Email")
+            norg = st.text_input("Organization", value="GEOSHIELD Operations")
+            sub = st.form_submit_button("Create Account", type="primary")
+            if sub:
+                err = _validate_client_password(npwd, nr)
+                if len(nu.strip()) < 3:
+                    st.error("Username must be at least 3 characters.")
+                elif err:
+                    st.error(err)
+                else:
+                    res = api_client.create_user(
+                        username=nu.strip(),
+                        password=npwd,
+                        role=nr,
+                        full_name=nname.strip(),
+                        email=nemail.strip(),
+                        organization=norg.strip(),
+                        token=token,
+                    )
+                    if res.get("success"):
+                        st.success(f"✓ Created '{nu.strip().lower()}' ({nr}).")
+                        st.rerun()
+                    else:
+                        st.error(res.get("error", "Failed to create account."))
+
+    with tab_config:
+        health = api_client.check_health()
+        st.json({
+            "application": "GEOSHIELD 2.0",
+            "app_env": os.getenv("APP_ENV", "development"),
+            "backend_mode": health.get("mode"),
+            "backend_online": health.get("online"),
+            "password_policy": {
+                "privileged_min_length": 12,
+                "privileged_complexity": "uppercase + lowercase + digit + special",
+                "citizen_min_length": 8,
+                "hashing": "PBKDF2-HMAC-SHA256 (100,000 iterations)",
+                "rate_limit": "5 failed attempts -> 10 min lockout",
+            },
+            "rbac_roles": ["Administrator", "Emergency Responder", "Citizen"],
+        })
+
+
+# ============================================================
 # MAIN APPLICATION ROUTER
 # ============================================================
 
-if not st.session_state.logged_in:
+if st.session_state.get("logged_in"):
+    _tok = st.session_state.get("auth_token")
+    api_client.set_token(_tok)
+    _sess = api_client.validate_session(_tok)
+    if not _sess.get("valid"):
+        st.session_state.logged_in = False
+        st.session_state.username = None
+        st.session_state.role = None
+        st.session_state.user_data = None
+        st.session_state.auth_token = None
+        st.session_state.session_notice = _sess.get("error", "Session expired. Please sign in again.")
+    else:
+        st.session_state.user_data = _sess.get("user", st.session_state.get("user_data"))
+        st.session_state.role = st.session_state.user_data.get("role", st.session_state.get("role"))
 
-    # Show login page
-
+if not st.session_state.get("logged_in"):
     login_page()
-
-
+elif (st.session_state.get("user_data") or {}).get("must_change_password"):
+    mandatory_password_change_page()
 else:
-
-    # Show sidebar
-
     selected_page = sidebar_navigation()
 
-
-    # --------------------------------------------------------
-    # COMMAND CENTER
-    # --------------------------------------------------------
-
-    if selected_page == "Command Center":
-
+    if selected_page == "Admin Governance & Users":
+        admin_governance_panel()
+    elif selected_page == "Command Center":
         command_center()
-
-    # --------------------------------------------------------
-    # MULTI-DISASTER INTELLIGENCE & EARLY WARNINGS
-    # --------------------------------------------------------
-
     elif selected_page == "Multi-Disaster & Warnings":
-
         multi_disaster_intelligence()
-
-
-    # --------------------------------------------------------
-    # LANDSLIDE RISK MONITORING
-    # --------------------------------------------------------
-
     elif selected_page == "Landslide Risk Monitoring":
-
         landslide_risk_monitoring()
-
-
-    # --------------------------------------------------------
-    # AI INCIDENT ANALYZER
-    # --------------------------------------------------------
-
     elif selected_page == "NER Risk Map":
         ner_landslide_risk_map()
     elif selected_page == "AI Incident Analyzer":
-
         ai_incident_analyzer()
-
-
-    # --------------------------------------------------------
-    # INCIDENT VERIFICATION
-    # --------------------------------------------------------
-
     elif selected_page == "Incident Verification":
-
         incident_verification()
-
-
-    # --------------------------------------------------------
-    # RESOURCE ALLOCATION
-    # --------------------------------------------------------
-
     elif selected_page == "Resource Allocation":
-
         resource_allocation()
-
-
-    # --------------------------------------------------------
-    # CITIZEN REPORTS
-    # --------------------------------------------------------
-
     elif selected_page == "Citizen Reports":
-
         citizen_reports()
-
-
-    # --------------------------------------------------------
-    # ANALYTICS
-    # --------------------------------------------------------
-
     elif selected_page == "Analytics":
-
         analytics()
+    elif selected_page == "Data Intelligence":
+        data_intelligence_dashboard()
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        

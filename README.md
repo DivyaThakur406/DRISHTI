@@ -363,3 +363,23 @@ DRISHTI/
 GEOSHIELD is developed for open-source humanitarian disaster management and public safety research. In accordance with responsible disaster response principles:
 - **No Fabricated Data:** Live weather observations, historical calibration records, and synthetic demos are explicitly labeled with provenance badges.
 - **Human in the Loop:** AI outputs serve strictly as decision support; critical emergency dispatches and public siren broadcasts require human supervisor authorization.
+
+---
+
+## 🚀 Production Deployment & Security Checklist
+
+1. **Environment Variables (`.env`, never committed):**
+   - Set `APP_ENV=production`.
+   - Set `SECRET_KEY` to a persistent random secret of at least 32 characters (`python -c "import secrets; print(secrets.token_urlsafe(48))"`). Startup fails fast if missing or insecure.
+   - Set `DATABASE_URL` (SQLite for single-node or PostgreSQL for multi-worker deployments).
+2. **Database Migration & Initial Administrator Setup:**
+   - On startup, `backend/main.py` automatically runs `migrate_add_must_change_password()` without deleting existing users, incidents, or resources.
+   - In production, no default user accounts are seeded. Provision the first `Administrator` via the login screen's Initial Administrator Provisioning wizard or `POST /auth/setup-initial-admin` (enforces >=12-char strong passwords).
+3. **Startup Commands:**
+   ```bash
+   # Backend API
+   uvicorn backend.main:app --host 0.0.0.0 --port 8000
+
+   # Frontend Dashboard
+   streamlit run app.py --server.port 8501
+   ```

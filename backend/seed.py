@@ -1,10 +1,24 @@
 """Database seed script for DRISHTI 2.0.
 Populates initial secure credentials, base emergency resources, and benchmark incidents.
 """
+import os
+import secrets
 from datetime import datetime, timedelta
 from .database import engine, Base, SessionLocal
 from .models import User, Resource, Incident, IncidentAuditLog, EarlyWarningAlert
-from .security import hash_password
+from .security import hash_password, is_production_env, validate_password_strength
+
+
+def _resolve_dev_seed_password(env_var: str, role: str) -> str:
+    """Resolve a strong development-only seed password from env or runtime CSPRNG.
+    Never uses hardcoded weak passwords like '1234' and never logs generated secrets.
+    """
+    val = os.getenv(env_var, "").strip()
+    if val:
+        validate_password_strength(val, role=role)
+        return val
+    # Generate a strong random per-run secret in memory for non-production environments
+    return f"Dev!{secrets.token_urlsafe(12)}9a"
 
 
 def seed_database(reset: bool = True):
@@ -15,41 +29,45 @@ def seed_database(reset: bool = True):
     db = SessionLocal()
 
     try:
-        # 1. Seed Users if not present
-        if db.query(User).count() == 0:
-            print("[DRISHTI SEED] Seeding initial users with secure password hashing...")
+        # 1. Seed Users ONLY in non-production environments when explicitly enabled
+        enable_dev_seed = os.getenv("ENABLE_DEV_SEED", "true").strip().lower() == "true"
+        if not is_production_env() and enable_dev_seed and db.query(User).count() == 0:
+            print("[DRISHTI SEED] Seeding development accounts (must_change_password=True)...")
             users = [
                 User(
                     username="admin",
-                    password_hash=hash_password("1234"),
+                    password_hash=hash_password(_resolve_dev_seed_password("DEV_ADMIN_PASSWORD", "Administrator")),
                     role="Administrator",
                     full_name="Chief Disaster Operations Officer",
                     email="admin@drishti.gov.in",
                     organization="National Disaster Management Command",
-                    is_active=True
+                    is_active=True,
+                    must_change_password=True,
                 ),
                 User(
                     username="responder",
-                    password_hash=hash_password("1234"),
+                    password_hash=hash_password(_resolve_dev_seed_password("DEV_RESPONDER_PASSWORD", "Emergency Responder")),
                     role="Emergency Responder",
                     full_name="Regional Response Coordinator",
                     email="responder@drishti.gov.in",
                     organization="NDRF / SDRF Rapid Deployment",
-                    is_active=True
+                    is_active=True,
+                    must_change_password=True,
                 ),
                 User(
                     username="citizen",
-                    password_hash=hash_password("1234"),
+                    password_hash=hash_password(_resolve_dev_seed_password("DEV_CITIZEN_PASSWORD", "Citizen")),
                     role="Citizen",
                     full_name="Verified Citizen Reporter",
                     email="citizen@drishti.community",
                     organization="Community Observer Network",
-                    is_active=True
+                    is_active=True,
+                    must_change_password=True,
                 )
             ]
             db.add_all(users)
             db.commit()
-            print("[DRISHTI SEED] Users seeded successfully.")
+            print("[DRISHTI SEED] Development users seeded successfully.")
 
         # 2. Seed Resources if not present
         if db.query(Resource).count() == 0:

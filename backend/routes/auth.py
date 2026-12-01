@@ -1,15 +1,18 @@
+from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Header
 from sqlalchemy.orm import Session
 from typing import Optional, List
 
 from ..database import get_db
 from ..models import User
-from ..schemas import UserCreate, UserLogin, UserResponse, TokenResponse
+from ..schemas import UserCreate, UserLogin, UserResponse, TokenResponse, PasswordChangeRequest
 from ..security import (
     hash_password,
     verify_password,
+    validate_password_strength,
     create_access_token,
     verify_access_token,
+    revoke_token,
     is_rate_limited,
     record_failed_login,
     clear_failed_logins,
@@ -23,11 +26,10 @@ router = APIRouter(
 )
 
 
-def get_current_user(
-    authorization: Optional[str] = Header(None),
-    db: Session = Depends(get_db)
-) -> User:
-    """Dependency to get authenticated user from Authorization header."""
+def _extract_token_and_user(
+    authorization: Optional[str],
+    db: Session
+) -> tuple[dict, User]:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(
             status_code=401,
@@ -46,7 +48,42 @@ def get_current_user(
             status_code=401,
             detail="User account is inactive or not found"
         )
+    return payload, user
+
+
+def get_current_user_allow_pending_change(
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db)
+) -> User:
+    """Dependency for endpoints allowed before mandatory password change (/me, /change-password, /logout)."""
+    _, user = _extract_token_and_user(authorization, db)
     return user
+
+
+def get_current_user(
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db)
+) -> User:
+    """Dependency to get authenticated user; blocks access if password change is pending."""
+    _, user = _extract_token_and_user(authorization, db)
+    if user.must_change_password:
+        raise HTTPException(
+            status_code=403,
+            detail="Password change required before accessing this resource. Please call POST /auth/change-password."
+        )
+    return user
+
+
+def require_roles(allowed_roles: List[str]):
+    """Enforce role-based access control (RBAC) on route handlers."""
+    def role_checker(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.role not in allowed_roles:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Access denied: Role '{current_user.role}' lacks required permissions ({', '.join(allowed_roles)})."
+            )
+        return current_user
+    return role_checker
 
 
 @router.get("/setup-status")
@@ -65,15 +102,22 @@ def setup_initial_admin(user_in: UserCreate, db: Session = Depends(get_db)):
             status_code=400,
             detail="Administrator account is already initialized."
         )
-    
+
+    clean_username = user_in.username.strip().lower()
+    try:
+        validate_password_strength(user_in.password, role="Administrator", username=clean_username)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     new_admin = User(
-        username=user_in.username.strip().lower(),
+        username=clean_username,
         password_hash=hash_password(user_in.password),
         role="Administrator",
         full_name=user_in.full_name or "Primary EOC Administrator",
-        email=user_in.email or f"{user_in.username}@geoshield.gov.in",
+        email=user_in.email or f"{clean_username}@geoshield.gov.in",
         organization=user_in.organization or "GEOSHIELD Command Authority",
-        is_active=True
+        is_active=True,
+        must_change_password=False
     )
     db.add(new_admin)
     db.commit()
@@ -82,15 +126,19 @@ def setup_initial_admin(user_in: UserCreate, db: Session = Depends(get_db)):
 
 
 @router.post("/register", response_model=UserResponse)
-def register(user_in: UserCreate, db: Session = Depends(get_db)):
-    existing = db.query(User).filter(User.username == user_in.username.strip().lower()).first()
+def register(
+    user_in: UserCreate,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db)
+):
+    clean_username = user_in.username.strip().lower()
+    existing = db.query(User).filter(User.username == clean_username).first()
     if existing:
         raise HTTPException(
             status_code=400,
             detail="Username is already registered"
         )
-    
-    # Valid roles
+
     valid_roles = ["Administrator", "Emergency Responder", "Citizen"]
     if user_in.role not in valid_roles:
         raise HTTPException(
@@ -98,14 +146,34 @@ def register(user_in: UserCreate, db: Session = Depends(get_db)):
             detail=f"Invalid role. Must be one of: {', '.join(valid_roles)}"
         )
 
+    # Privileged roles can only be provisioned by an authenticated Administrator
+    if user_in.role in ("Administrator", "Emergency Responder"):
+        _, actor = _extract_token_and_user(authorization, db)
+        if actor.must_change_password:
+            raise HTTPException(
+                status_code=403,
+                detail="Password change required before provisioning privileged accounts."
+            )
+        if actor.role != "Administrator":
+            raise HTTPException(
+                status_code=403,
+                detail="Only an Administrator can register Administrator or Emergency Responder accounts."
+            )
+
+    try:
+        validate_password_strength(user_in.password, role=user_in.role, username=clean_username)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     new_user = User(
-        username=user_in.username.strip().lower(),
+        username=clean_username,
         password_hash=hash_password(user_in.password),
         role=user_in.role,
         full_name=user_in.full_name or user_in.username,
         email=user_in.email or "",
         organization=user_in.organization or "",
-        is_active=True
+        is_active=True,
+        must_change_password=False
     )
     db.add(new_user)
     db.commit()
@@ -117,7 +185,6 @@ def register(user_in: UserCreate, db: Session = Depends(get_db)):
 def login(credentials: UserLogin, db: Session = Depends(get_db)):
     username = credentials.username.strip().lower()
 
-    # Rate limiting check (Brute-force protection)
     locked, rem_mins = is_rate_limited(username)
     if locked:
         raise HTTPException(
@@ -126,7 +193,7 @@ def login(credentials: UserLogin, db: Session = Depends(get_db)):
         )
 
     user = db.query(User).filter(User.username == username).first()
-    
+
     if not user or not verify_password(credentials.password, user.password_hash):
         attempts = record_failed_login(username)
         remaining_attempts = max(0, 5 - attempts)
@@ -134,28 +201,75 @@ def login(credentials: UserLogin, db: Session = Depends(get_db)):
             status_code=401,
             detail=f"Invalid credentials. ({remaining_attempts} attempts remaining before temporary lockout)."
         )
-    
+
     if not user.is_active:
         raise HTTPException(
             status_code=403,
             detail="This account has been deactivated."
         )
-    
-    # Clear rate limit counter on valid authentication
+
     clear_failed_logins(username)
-    
-    # Generate token with user's verified database role
+
     token = create_access_token({
         "sub": user.id,
         "username": user.username,
         "role": user.role
     })
-    
+
     return TokenResponse(
         access_token=token,
         token_type="bearer",
         user=UserResponse.model_validate(user)
     )
+
+
+@router.post("/logout")
+def logout(
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db)
+):
+    """Revoke the current bearer token."""
+    payload, _ = _extract_token_and_user(authorization, db)
+    exp_str = payload.get("exp")
+    exp_dt = datetime.fromisoformat(exp_str) if exp_str else None
+    revoke_token(payload.get("jti"), exp=exp_dt)
+    return {"success": True, "message": "Logged out successfully."}
+
+
+@router.post("/change-password")
+def change_password(
+    req: PasswordChangeRequest,
+    current_user: User = Depends(get_current_user_allow_pending_change),
+    db: Session = Depends(get_db)
+):
+    """Change password for authenticated user and clear must_change_password flag."""
+    if not verify_password(req.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=401,
+            detail="Current password is incorrect."
+        )
+    if req.current_password == req.new_password:
+        raise HTTPException(
+            status_code=400,
+            detail="New password must be different from current password."
+        )
+    try:
+        validate_password_strength(
+            req.new_password,
+            role=current_user.role,
+            username=current_user.username
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    current_user.password_hash = hash_password(req.new_password)
+    current_user.must_change_password = False
+    db.commit()
+    return {
+        "success": True,
+        "message": "Password changed successfully.",
+        "must_change_password": False
+    }
 
 
 @router.post("/forgot-password")
@@ -164,9 +278,8 @@ def forgot_password(username: str, db: Session = Depends(get_db)):
     clean_u = username.strip().lower()
     user = db.query(User).filter(User.username == clean_u).first()
     if not user:
-        # Avoid user enumeration by returning standard receipt
         return {"message": "If this account exists, a recovery token has been generated."}
-    
+
     token = create_password_reset_token(user.username)
     return {
         "success": True,
@@ -185,35 +298,50 @@ def reset_password(token: str, new_password: str, db: Session = Depends(get_db))
             status_code=400,
             detail="Invalid or expired password reset token."
         )
-    if len(new_password) < 4:
-        raise HTTPException(
-            status_code=400,
-            detail="Password must be at least 4 characters long."
-        )
-    
+
     user = db.query(User).filter(User.username == username).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
-    
+
+    try:
+        validate_password_strength(new_password, role=user.role, username=user.username)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     user.password_hash = hash_password(new_password)
+    user.must_change_password = False
     db.commit()
     clear_failed_logins(username)
     return {"success": True, "message": f"Password for '{username}' updated successfully."}
 
 
 @router.get("/me", response_model=UserResponse)
-def get_profile(current_user: User = Depends(get_current_user)):
+def get_profile(current_user: User = Depends(get_current_user_allow_pending_change)):
     return current_user
 
 
 @router.get("/users", response_model=List[UserResponse])
 def list_users(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_roles(["Administrator"]))
 ):
-    if current_user.role != "Administrator":
-        raise HTTPException(
-            status_code=403,
-            detail="Admin access required to view all users"
-        )
     return db.query(User).all()
+
+
+@router.patch("/users/{user_id}/status", response_model=UserResponse)
+def update_user_status(
+    user_id: int,
+    is_active: bool,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["Administrator"]))
+):
+    """Activate or deactivate a user account (Administrator only)."""
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.id == current_user.id and not is_active:
+        raise HTTPException(status_code=400, detail="Cannot deactivate your own active administrator account.")
+    user.is_active = is_active
+    db.commit()
+    db.refresh(user)
+    return user

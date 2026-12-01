@@ -4,12 +4,13 @@ from sqlalchemy.orm import Session
 from typing import Optional, List
 
 from ..database import get_db
-from ..models import Incident, IncidentAuditLog, Resource
+from ..models import Incident, IncidentAuditLog, Resource, User
 from ..schemas import (
     IncidentCreate, IncidentUpdate, IncidentResponse,
     IncidentDetailResponse, IncidentAuditLogResponse
 )
 from ..services.ai_analyzer import analyze_incident
+from .auth import require_roles
 
 router = APIRouter(
     prefix="/incidents",
@@ -119,7 +120,8 @@ def get_incident(
 def update_incident(
     incident_id: int,
     update_data: IncidentUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["Administrator", "Emergency Responder"]))
 ):
     incident = db.query(Incident).filter(Incident.id == incident_id).first()
     if not incident:

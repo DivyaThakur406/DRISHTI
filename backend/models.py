@@ -16,6 +16,7 @@ class User(Base):
     email = Column(String(100), default="")
     organization = Column(String(100), default="")
     is_active = Column(Boolean, default=True)
+    must_change_password = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 

@@ -4,8 +4,9 @@ from sqlalchemy.orm import Session
 from typing import Optional, List
 
 from ..database import get_db
-from ..models import EarlyWarningAlert
+from ..models import EarlyWarningAlert, User
 from ..schemas import EarlyWarningAlertCreate, EarlyWarningAlertResponse
+from .auth import require_roles
 
 router = APIRouter(
     prefix="/alerts",
@@ -30,7 +31,8 @@ def get_alerts(
 @router.post("/", response_model=EarlyWarningAlertResponse)
 def create_alert(
     alert_in: EarlyWarningAlertCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["Administrator", "Emergency Responder"]))
 ):
     count = db.query(EarlyWarningAlert).count()
     alert_code = f"WRN-{datetime.utcnow().year}-{100 + count}"
@@ -62,7 +64,8 @@ def create_alert(
 def approve_alert(
     alert_id: int,
     approver_name: str = Query(..., description="Name/Role of approving officer"),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["Administrator"]))
 ):
     alert = db.query(EarlyWarningAlert).filter(EarlyWarningAlert.id == alert_id).first()
     if not alert:
@@ -79,7 +82,8 @@ def approve_alert(
 def acknowledge_alert(
     alert_id: int,
     acknowledged_by: str = Query(..., description="Name of acknowledging responder"),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["Administrator", "Emergency Responder"]))
 ):
     alert = db.query(EarlyWarningAlert).filter(EarlyWarningAlert.id == alert_id).first()
     if not alert:

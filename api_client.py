@@ -21,6 +21,10 @@ from backend.models import User, Incident, Resource, IncidentAuditLog, EarlyWarn
 from backend.security import (
     verify_password,
     hash_password,
+    validate_password_strength,
+    create_access_token,
+    verify_access_token,
+    revoke_token,
     is_rate_limited,
     record_failed_login,
     clear_failed_logins,
@@ -35,6 +39,36 @@ class DrishtiClient:
         self.backend_url = backend_url.rstrip("/")
         self._auth_token: Optional[str] = None
         self._is_online = None
+
+    def set_token(self, token: Optional[str]) -> None:
+        self._auth_token = token
+
+    def _auth_headers(self, token: Optional[str] = None) -> Dict[str, str]:
+        tok = token or self._auth_token
+        return {"Authorization": f"Bearer {tok}"} if tok else {}
+
+    def _authorize_direct_db(
+        self,
+        db,
+        allowed_roles: Optional[List[str]] = None,
+        token: Optional[str] = None,
+        allow_pending_change: bool = False,
+    ) -> tuple[Optional[User], Optional[str]]:
+        """Enforce token, session expiration, must_change_password, and RBAC in direct-DB fallback."""
+        tok = token or self._auth_token
+        if not tok:
+            return None, "Authentication required."
+        payload = verify_access_token(tok)
+        if not payload:
+            return None, "Session token expired or invalid."
+        user = db.query(User).filter(User.id == payload.get("sub")).first()
+        if not user or not user.is_active:
+            return None, "User account is inactive or not found."
+        if not allow_pending_change and getattr(user, "must_change_password", False):
+            return None, "Password change required before accessing this resource."
+        if allowed_roles and user.role not in allowed_roles:
+            return None, f"Access denied: Role '{user.role}' lacks required permissions."
+        return user, None
 
     def check_health(self) -> Dict[str, Any]:
         """Check if FastAPI backend is reachable."""
@@ -108,18 +142,177 @@ class DrishtiClient:
                 return {"success": False, "error": "This account has been deactivated."}
             
             clear_failed_logins(username_clean)
+            signed_token = create_access_token({
+                "sub": user.id,
+                "username": user.username,
+                "role": user.role
+            })
+            self._auth_token = signed_token
             return {
                 "success": True,
-                "token": f"local-session-{user.id}",
+                "token": signed_token,
                 "user": {
                     "id": user.id,
                     "username": user.username,
                     "role": user.role,
                     "full_name": user.full_name,
                     "email": user.email,
-                    "organization": user.organization
+                    "organization": user.organization,
+                    "is_active": user.is_active,
+                    "must_change_password": bool(getattr(user, "must_change_password", False)),
                 }
             }
+        finally:
+            db.close()
+
+    def logout(self, token: Optional[str] = None) -> Dict[str, Any]:
+        """Log out and revoke the active bearer token."""
+        tok = token or self._auth_token
+        try:
+            if tok:
+                resp = requests.post(
+                    f"{self.backend_url}/auth/logout",
+                    headers=self._auth_headers(tok),
+                    timeout=3.0
+                )
+                if resp.status_code == 200:
+                    self._auth_token = None
+                    return resp.json()
+        except Exception:
+            pass
+
+        if tok:
+            payload = verify_access_token(tok)
+            if payload:
+                exp_str = payload.get("exp")
+                exp_dt = datetime.fromisoformat(exp_str) if exp_str else None
+                revoke_token(payload.get("jti"), exp=exp_dt)
+        self._auth_token = None
+        return {"success": True, "message": "Logged out successfully."}
+
+    def validate_session(self, token: Optional[str] = None) -> Dict[str, Any]:
+        """Validate current session token and return fresh user profile or error."""
+        tok = token or self._auth_token
+        if not tok:
+            return {"valid": False, "error": "No session token."}
+        try:
+            resp = requests.get(
+                f"{self.backend_url}/auth/me",
+                headers=self._auth_headers(tok),
+                timeout=3.0
+            )
+            if resp.status_code == 200:
+                self._auth_token = tok
+                return {"valid": True, "user": resp.json()}
+            if resp.status_code in (401, 403):
+                return {"valid": False, "error": resp.json().get("detail", "Session expired.")}
+        except Exception:
+            pass
+
+        db = SessionLocal()
+        try:
+            user, err = self._authorize_direct_db(db, token=tok, allow_pending_change=True)
+            if err or not user:
+                return {"valid": False, "error": err or "Session expired."}
+            self._auth_token = tok
+            return {
+                "valid": True,
+                "user": {
+                    "id": user.id,
+                    "username": user.username,
+                    "role": user.role,
+                    "full_name": user.full_name,
+                    "email": user.email,
+                    "organization": user.organization,
+                    "is_active": user.is_active,
+                    "must_change_password": bool(getattr(user, "must_change_password", False)),
+                }
+            }
+        finally:
+            db.close()
+
+    def change_password(
+        self,
+        current_password: str,
+        new_password: str,
+        token: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Change authenticated user's password and clear must_change_password."""
+        tok = token or self._auth_token
+        try:
+            resp = requests.post(
+                f"{self.backend_url}/auth/change-password",
+                headers=self._auth_headers(tok),
+                json={"current_password": current_password, "new_password": new_password},
+                timeout=4.0
+            )
+            if resp.status_code == 200:
+                return resp.json()
+            if resp.status_code in (400, 401, 403):
+                return {"success": False, "error": resp.json().get("detail", "Password change failed.")}
+        except Exception:
+            pass
+
+        db = SessionLocal()
+        try:
+            user, err = self._authorize_direct_db(db, token=tok, allow_pending_change=True)
+            if err or not user:
+                return {"success": False, "error": err or "Authentication required."}
+            if not verify_password(current_password, user.password_hash):
+                return {"success": False, "error": "Current password is incorrect."}
+            if current_password == new_password:
+                return {"success": False, "error": "New password must be different from current password."}
+            try:
+                validate_password_strength(new_password, role=user.role, username=user.username)
+            except ValueError as e:
+                return {"success": False, "error": str(e)}
+
+            user.password_hash = hash_password(new_password)
+            user.must_change_password = False
+            db.commit()
+            return {"success": True, "message": "Password changed successfully.", "must_change_password": False}
+        finally:
+            db.close()
+
+    def register_citizen(self, user_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Public self-registration for Citizen accounts."""
+        payload = {**user_data, "role": "Citizen"}
+        try:
+            resp = requests.post(f"{self.backend_url}/auth/register", json=payload, timeout=4.0)
+            if resp.status_code == 200:
+                return {"success": True, "user": resp.json()}
+            if resp.status_code in (400, 403):
+                return {"success": False, "error": resp.json().get("detail", "Registration failed.")}
+        except Exception:
+            pass
+
+        db = SessionLocal()
+        try:
+            uname = (user_data.get("username") or "").strip().lower()
+            pwd = user_data.get("password") or ""
+            if len(uname) < 3:
+                return {"success": False, "error": "Username must be at least 3 characters."}
+            if db.query(User).filter(User.username == uname).first():
+                return {"success": False, "error": "Username is already registered."}
+            try:
+                validate_password_strength(pwd, role="Citizen", username=uname)
+            except ValueError as e:
+                return {"success": False, "error": str(e)}
+
+            new_u = User(
+                username=uname,
+                password_hash=hash_password(pwd),
+                role="Citizen",
+                full_name=user_data.get("full_name") or uname,
+                email=user_data.get("email") or "",
+                organization=user_data.get("organization") or "Community Observer Network",
+                is_active=True,
+                must_change_password=False
+            )
+            db.add(new_u)
+            db.commit()
+            db.refresh(new_u)
+            return {"success": True, "user": {"id": new_u.id, "username": new_u.username, "role": new_u.role}}
         finally:
             db.close()
 
@@ -141,10 +334,13 @@ class DrishtiClient:
 
     def setup_initial_admin(self, admin_data: Dict[str, Any]) -> Dict[str, Any]:
         """Provision the primary administrator."""
+        payload = {**admin_data, "role": "Administrator"}
         try:
-            resp = requests.post(f"{self.backend_url}/auth/setup-initial-admin", json=admin_data, timeout=4.0)
+            resp = requests.post(f"{self.backend_url}/auth/setup-initial-admin", json=payload, timeout=4.0)
             if resp.status_code == 200:
                 return {"success": True, "user": resp.json()}
+            if resp.status_code in (400, 422):
+                return {"success": False, "error": resp.json().get("detail", "Invalid administrator configuration.")}
         except Exception:
             pass
 
@@ -153,17 +349,25 @@ class DrishtiClient:
             admin_exists = db.query(User).filter(User.role == "Administrator", User.is_active == True).first() is not None
             if admin_exists:
                 return {"success": False, "error": "Administrator account already exists."}
-            
-            uname = admin_data.get("username", "admin").strip().lower()
-            pwd_hash = hash_password(admin_data.get("password", "1234"))
+
+            uname = (admin_data.get("username") or "").strip().lower()
+            pwd = admin_data.get("password") or ""
+            if len(uname) < 3:
+                return {"success": False, "error": "Username must be at least 3 characters."}
+            try:
+                validate_password_strength(pwd, role="Administrator", username=uname)
+            except ValueError as e:
+                return {"success": False, "error": str(e)}
+
             new_admin = User(
                 username=uname,
-                password_hash=pwd_hash,
+                password_hash=hash_password(pwd),
                 role="Administrator",
                 full_name=admin_data.get("full_name") or "Primary EOC Administrator",
                 email=admin_data.get("email") or f"{uname}@geoshield.gov.in",
                 organization=admin_data.get("organization") or "GEOSHIELD Command Authority",
-                is_active=True
+                is_active=True,
+                must_change_password=False
             )
             db.add(new_admin)
             db.commit()
@@ -209,25 +413,44 @@ class DrishtiClient:
         uname = verify_password_reset_token(token)
         if not uname:
             return {"success": False, "error": "Invalid or expired recovery token."}
-        if len(new_password) < 4:
-            return {"success": False, "error": "Password must be at least 4 characters long."}
 
         db = SessionLocal()
         try:
             u = db.query(User).filter(User.username == uname).first()
             if not u:
                 return {"success": False, "error": "User not found."}
+            try:
+                validate_password_strength(new_password, role=u.role, username=u.username)
+            except ValueError as e:
+                return {"success": False, "error": str(e)}
             u.password_hash = hash_password(new_password)
+            u.must_change_password = False
             db.commit()
             clear_failed_logins(uname)
             return {"success": True, "message": f"Password for '{uname}' updated successfully."}
         finally:
             db.close()
 
-    def get_users(self) -> List[Dict[str, Any]]:
-        """List registered users (Admin function)."""
+    def get_users(self, token: Optional[str] = None) -> List[Dict[str, Any]]:
+        """List registered users (Administrator only)."""
+        try:
+            resp = requests.get(
+                f"{self.backend_url}/auth/users",
+                headers=self._auth_headers(token),
+                timeout=4.0
+            )
+            if resp.status_code == 200:
+                return resp.json()
+            if resp.status_code in (401, 403):
+                return []
+        except Exception:
+            pass
+
         db = SessionLocal()
         try:
+            _, err = self._authorize_direct_db(db, allowed_roles=["Administrator"], token=token)
+            if err:
+                return []
             users = db.query(User).all()
             return [
                 {
@@ -238,6 +461,7 @@ class DrishtiClient:
                     "email": u.email,
                     "organization": u.organization,
                     "is_active": u.is_active,
+                    "must_change_password": bool(getattr(u, "must_change_password", False)),
                     "created_at": u.created_at.strftime("%Y-%m-%d %H:%M") if u.created_at else ""
                 }
                 for u in users
@@ -252,30 +476,95 @@ class DrishtiClient:
         role: str = "Emergency Responder",
         full_name: str = "",
         email: str = "",
-        organization: str = ""
+        organization: str = "",
+        token: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Create a new user with PBKDF2 password hashing."""
+        """Create a new user (Administrator-enforced for privileged roles)."""
+        payload = {
+            "username": username.strip().lower(),
+            "password": password,
+            "role": role,
+            "full_name": full_name or username.capitalize(),
+            "email": email or f"{username.strip().lower()}@geoshield.gov.in",
+            "organization": organization or "GEOSHIELD Operations",
+        }
+        try:
+            resp = requests.post(
+                f"{self.backend_url}/auth/register",
+                json=payload,
+                headers=self._auth_headers(token),
+                timeout=4.0
+            )
+            if resp.status_code == 200:
+                u = resp.json()
+                return {"success": True, "id": u.get("id"), "username": u.get("username"), "role": u.get("role")}
+            if resp.status_code in (400, 401, 403, 422):
+                return {"success": False, "error": resp.json().get("detail", "User creation failed.")}
+        except Exception:
+            pass
+
         db = SessionLocal()
         try:
+            if role in ("Administrator", "Emergency Responder"):
+                _, err = self._authorize_direct_db(db, allowed_roles=["Administrator"], token=token)
+                if err:
+                    return {"success": False, "error": err}
+
             uname = username.strip().lower()
             existing = db.query(User).filter(User.username == uname).first()
             if existing:
                 return {"success": False, "error": f"Username '{uname}' already exists."}
-            
-            pwd_hash = hash_password(password)
+            try:
+                validate_password_strength(password, role=role, username=uname)
+            except ValueError as e:
+                return {"success": False, "error": str(e)}
+
             new_u = User(
                 username=uname,
-                password_hash=pwd_hash,
+                password_hash=hash_password(password),
                 role=role,
                 full_name=full_name or uname.capitalize(),
-                email=email or f"{uname}@drishti.gov.in",
-                organization=organization or "DRISHTI Operations",
-                is_active=True
+                email=email or f"{uname}@geoshield.gov.in",
+                organization=organization or "GEOSHIELD Operations",
+                is_active=True,
+                must_change_password=False
             )
             db.add(new_u)
             db.commit()
             db.refresh(new_u)
             return {"success": True, "id": new_u.id, "username": new_u.username, "role": new_u.role}
+        finally:
+            db.close()
+
+    def toggle_user_status(self, user_id: int, is_active: bool, token: Optional[str] = None) -> Dict[str, Any]:
+        """Activate or deactivate a user account (Administrator only)."""
+        try:
+            resp = requests.patch(
+                f"{self.backend_url}/auth/users/{user_id}/status",
+                params={"is_active": is_active},
+                headers=self._auth_headers(token),
+                timeout=4.0
+            )
+            if resp.status_code == 200:
+                return {"success": True, "user": resp.json()}
+            if resp.status_code in (400, 401, 403, 404):
+                return {"success": False, "error": resp.json().get("detail", "Failed to update user status.")}
+        except Exception:
+            pass
+
+        db = SessionLocal()
+        try:
+            actor, err = self._authorize_direct_db(db, allowed_roles=["Administrator"], token=token)
+            if err or not actor:
+                return {"success": False, "error": err or "Administrator access required."}
+            target = db.query(User).filter(User.id == user_id).first()
+            if not target:
+                return {"success": False, "error": "User not found."}
+            if target.id == actor.id and not is_active:
+                return {"success": False, "error": "Cannot deactivate your own active administrator account."}
+            target.is_active = is_active
+            db.commit()
+            return {"success": True, "id": target.id, "is_active": target.is_active}
         finally:
             db.close()
 
@@ -447,16 +736,22 @@ class DrishtiClient:
             resp = requests.patch(
                 f"{self.backend_url}/incidents/{incident_id}",
                 json={"status": new_status, "actor_name": actor_name, "action_notes": notes},
+                headers=self._auth_headers(),
                 timeout=4.0
             )
             if resp.status_code == 200:
                 return resp.json()
+            if resp.status_code in (401, 403):
+                return {"error": resp.json().get("detail", "Unauthorized")}
         except Exception:
             pass
 
         # Fallback to direct DB
         db = SessionLocal()
         try:
+            _, err = self._authorize_direct_db(db, allowed_roles=["Administrator", "Emergency Responder"])
+            if err:
+                return {"error": err}
             inc = db.query(Incident).filter(Incident.id == incident_id).first()
             if not inc:
                 return {"error": "Incident not found"}
@@ -549,16 +844,22 @@ class DrishtiClient:
             resp = requests.post(
                 f"{self.backend_url}/resources/{resource_id}/dispatch",
                 json={"incident_id": incident_id, "notes": notes},
+                headers=self._auth_headers(),
                 timeout=4.0
             )
             if resp.status_code == 200:
                 return resp.json()
+            if resp.status_code in (401, 403):
+                return {"error": resp.json().get("detail", "Unauthorized")}
         except Exception:
             pass
 
         # Fallback to direct DB
         db = SessionLocal()
         try:
+            _, err = self._authorize_direct_db(db, allowed_roles=["Administrator", "Emergency Responder"])
+            if err:
+                return {"error": err}
             res = db.query(Resource).filter(Resource.id == resource_id).first()
             inc = db.query(Incident).filter(Incident.id == incident_id).first()
             if not res or not inc:
@@ -597,16 +898,22 @@ class DrishtiClient:
             resp = requests.post(
                 f"{self.backend_url}/verification/{incident_id}/action",
                 json={"new_status": new_status, "verifier_name": verifier, "notes": notes},
+                headers=self._auth_headers(),
                 timeout=4.0
             )
             if resp.status_code == 200:
                 return resp.json()
+            if resp.status_code in (401, 403):
+                return {"error": resp.json().get("detail", "Unauthorized")}
         except Exception:
             pass
 
         # Fallback DB
         db = SessionLocal()
         try:
+            _, err = self._authorize_direct_db(db, allowed_roles=["Administrator", "Emergency Responder"])
+            if err:
+                return {"error": err}
             inc = db.query(Incident).filter(Incident.id == incident_id).first()
             if not inc:
                 return {"error": "Incident not found"}
@@ -714,15 +1021,25 @@ class DrishtiClient:
     def create_alert(self, alert_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a new early warning alert."""
         try:
-            resp = requests.post(f"{self.backend_url}/alerts/", json=alert_data, timeout=4.0)
+            resp = requests.post(
+                f"{self.backend_url}/alerts/",
+                json=alert_data,
+                headers=self._auth_headers(),
+                timeout=4.0
+            )
             if resp.status_code == 200:
                 return resp.json()
+            if resp.status_code in (401, 403):
+                return {"error": resp.json().get("detail", "Unauthorized")}
         except Exception:
             pass
 
         # Fallback direct DB
         db = SessionLocal()
         try:
+            _, err = self._authorize_direct_db(db, allowed_roles=["Administrator", "Emergency Responder"])
+            if err:
+                return {"error": err}
             count = db.query(EarlyWarningAlert).count()
             alert_code = f"WRN-{datetime.utcnow().year}-{100 + count + 1}"
             r_level = alert_data.get("risk_level", "MODERATE").upper()
@@ -758,15 +1075,25 @@ class DrishtiClient:
     def approve_alert(self, alert_id: int, approver_name: str = "Command Supervisor") -> Dict[str, Any]:
         """Authorize a draft / critical alert for broadcast."""
         try:
-            resp = requests.post(f"{self.backend_url}/alerts/{alert_id}/approve", params={"approver_name": approver_name}, timeout=4.0)
+            resp = requests.post(
+                f"{self.backend_url}/alerts/{alert_id}/approve",
+                params={"approver_name": approver_name},
+                headers=self._auth_headers(),
+                timeout=4.0
+            )
             if resp.status_code == 200:
                 return resp.json()
+            if resp.status_code in (401, 403):
+                return {"error": resp.json().get("detail", "Unauthorized")}
         except Exception:
             pass
 
         # Fallback direct DB
         db = SessionLocal()
         try:
+            _, err = self._authorize_direct_db(db, allowed_roles=["Administrator"])
+            if err:
+                return {"error": err}
             a = db.query(EarlyWarningAlert).filter(EarlyWarningAlert.id == alert_id).first()
             if not a:
                 return {"error": "Alert not found"}
@@ -780,15 +1107,25 @@ class DrishtiClient:
     def acknowledge_alert(self, alert_id: int, responder_name: str = "Duty Responder") -> Dict[str, Any]:
         """Acknowledge an alert."""
         try:
-            resp = requests.post(f"{self.backend_url}/alerts/{alert_id}/acknowledge", params={"acknowledged_by": responder_name}, timeout=4.0)
+            resp = requests.post(
+                f"{self.backend_url}/alerts/{alert_id}/acknowledge",
+                params={"acknowledged_by": responder_name},
+                headers=self._auth_headers(),
+                timeout=4.0
+            )
             if resp.status_code == 200:
                 return resp.json()
+            if resp.status_code in (401, 403):
+                return {"error": resp.json().get("detail", "Unauthorized")}
         except Exception:
             pass
 
         # Fallback direct DB
         db = SessionLocal()
         try:
+            _, err = self._authorize_direct_db(db, allowed_roles=["Administrator", "Emergency Responder"])
+            if err:
+                return {"error": err}
             a = db.query(EarlyWarningAlert).filter(EarlyWarningAlert.id == alert_id).first()
             if not a:
                 return {"error": "Alert not found"}

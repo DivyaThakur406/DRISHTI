@@ -4,10 +4,11 @@ from sqlalchemy.orm import Session
 from typing import Optional, List
 
 from ..database import get_db
-from ..models import Resource, Incident, IncidentAuditLog
+from ..models import Resource, Incident, IncidentAuditLog, User
 from ..schemas import (
     ResourceCreate, ResourceUpdate, ResourceResponse, ResourceDispatchAction
 )
+from .auth import require_roles
 
 router = APIRouter(
     prefix="/resources",
@@ -44,7 +45,11 @@ def get_resource(resource_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/", response_model=ResourceResponse)
-def create_resource(data: ResourceCreate, db: Session = Depends(get_db)):
+def create_resource(
+    data: ResourceCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["Administrator"]))
+):
     count = db.query(Resource).count()
     code = data.resource_code or f"RES-{100 + count}"
     
@@ -73,7 +78,8 @@ def create_resource(data: ResourceCreate, db: Session = Depends(get_db)):
 def update_resource(
     resource_id: int,
     data: ResourceUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["Administrator", "Emergency Responder"]))
 ):
     res = db.query(Resource).filter(Resource.id == resource_id).first()
     if not res:
@@ -96,7 +102,8 @@ def update_resource(
 def dispatch_resource(
     resource_id: int,
     action: ResourceDispatchAction,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["Administrator", "Emergency Responder"]))
 ):
     resource = db.query(Resource).filter(Resource.id == resource_id).first()
     if not resource:
@@ -146,7 +153,11 @@ def dispatch_resource(
 
 
 @router.post("/{resource_id}/release")
-def release_resource(resource_id: int, db: Session = Depends(get_db)):
+def release_resource(
+    resource_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["Administrator", "Emergency Responder"]))
+):
     resource = db.query(Resource).filter(Resource.id == resource_id).first()
     if not resource:
         raise HTTPException(status_code=404, detail="Resource not found")

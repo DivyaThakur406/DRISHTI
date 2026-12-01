@@ -4,8 +4,9 @@ from sqlalchemy.orm import Session
 from typing import List
 
 from ..database import get_db
-from ..models import Incident, IncidentAuditLog
+from ..models import Incident, IncidentAuditLog, User
 from ..schemas import IncidentResponse, VerificationAction
+from .auth import require_roles
 
 router = APIRouter(
     prefix="/verification",
@@ -25,7 +26,8 @@ def get_verification_queue(db: Session = Depends(get_db)):
 def execute_verification_action(
     incident_id: int,
     action: VerificationAction,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["Administrator", "Emergency Responder"]))
 ):
     incident = db.query(Incident).filter(Incident.id == incident_id).first()
     if not incident:

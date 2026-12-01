@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 # -------------------------------------------------------------
 class UserCreate(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
-    password: str = Field(..., min_length=4)
+    password: str = Field(..., min_length=8)
     role: str = Field(..., description="Administrator, Emergency Responder, or Citizen")
     full_name: Optional[str] = ""
     email: Optional[str] = ""
@@ -21,6 +21,11 @@ class UserLogin(BaseModel):
     role: Optional[str] = None
 
 
+class PasswordChangeRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(..., min_length=8)
+
+
 class UserResponse(BaseModel):
     id: int
     username: str
@@ -29,6 +34,7 @@ class UserResponse(BaseModel):
     email: str
     organization: str
     is_active: bool
+    must_change_password: bool = False
     created_at: datetime
 
     class Config:

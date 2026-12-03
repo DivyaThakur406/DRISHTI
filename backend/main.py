@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import engine, Base
-from .migrations import migrate_add_must_change_password
+from .migrations import run_migrations
 from .security import validate_security_config, is_production_env
 from .routes import (
     auth,
@@ -27,8 +27,7 @@ async def lifespan(app: FastAPI):
     # Fail fast if production security configuration is missing/insecure
     validate_security_config()
     # Ensure tables are created and safe migrations applied
-    Base.metadata.create_all(bind=engine)
-    migrate_add_must_change_password(engine)
+    run_migrations(engine)
     # Automatically seed default users (non-production only) and benchmark resources if fresh
     try:
         seed_database(reset=False)

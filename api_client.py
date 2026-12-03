@@ -4,19 +4,23 @@ Handles dual-mode operation:
 2. Direct Database Fallback Mode (transparently persists to SQLite when backend is offline)
 Ensures zero broken buttons and reliable persistence in both standalone and client-server deployments.
 """
+import logging
 import os
+import time
 import requests
 from datetime import datetime
 from typing import List, Dict, Any, Optional
+from urllib.parse import urlparse
 from dotenv import load_dotenv
 
 load_dotenv()
 
+logger = logging.getLogger("geoshield.api_client")
+
 # Read backend URL from environment or fallback
 DEFAULT_BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
 
-# Import local models for direct DB fallback
-from backend.database import SessionLocal
+# Import local models for isolated local development/test fallback only
 from backend.models import User, Incident, Resource, IncidentAuditLog, EarlyWarningAlert
 from backend.security import (
     verify_password,
@@ -39,6 +43,57 @@ class DrishtiClient:
         self.backend_url = backend_url.rstrip("/")
         self._auth_token: Optional[str] = None
         self._is_online = None
+        self.last_error: Optional[str] = None
+
+    def _is_remote_backend(self) -> bool:
+        app_env = os.getenv("APP_ENV", "development").strip().lower()
+        if app_env in ("production", "prod"):
+            return True
+        host = (urlparse(self.backend_url).hostname or "").lower()
+        return host not in ("127.0.0.1", "localhost", "0.0.0.0", "")
+
+    def _allow_direct_db_fallback(self) -> bool:
+        return not self._is_remote_backend()
+
+    def _get_direct_db_session(self):
+        if not self._allow_direct_db_fallback():
+            raise RuntimeError(
+                "Direct database fallback is disabled in remote/production mode."
+            )
+        from backend.database import SessionLocal
+        return SessionLocal()
+
+    def _http_timeout(self, default_local: float = 4.0, default_remote: float = 25.0) -> float:
+        return default_remote if self._is_remote_backend() else default_local
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        timeout: Optional[float] = None,
+        retries: Optional[int] = None,
+        **kwargs,
+    ) -> Optional[requests.Response]:
+        """Execute an HTTP request to the FastAPI backend with cold-start retries in remote mode."""
+        url = f"{self.backend_url}{path}"
+        eff_timeout = timeout if timeout is not None else self._http_timeout()
+        max_attempts = (retries if retries is not None else (2 if self._is_remote_backend() else 1))
+
+        for attempt in range(1, max_attempts + 1):
+            try:
+                resp = requests.request(method, url, timeout=eff_timeout, **kwargs)
+                if resp.status_code in (502, 503, 504) and attempt < max_attempts:
+                    logger.warning("Backend %s %s returned HTTP %s; retrying...", method, path, resp.status_code)
+                    time.sleep(1.5)
+                    continue
+                self.last_error = None
+                return resp
+            except requests.exceptions.RequestException as exc:
+                self.last_error = f"Backend {method} {path} failed: {type(exc).__name__}"
+                logger.warning("Backend %s %s request error (attempt %d/%d): %s", method, path, attempt, max_attempts, type(exc).__name__)
+                if attempt < max_attempts:
+                    time.sleep(1.5)
+        return None
 
     def set_token(self, token: Optional[str]) -> None:
         self._auth_token = token
@@ -72,14 +127,17 @@ class DrishtiClient:
 
     def check_health(self) -> Dict[str, Any]:
         """Check if FastAPI backend is reachable."""
-        try:
-            resp = requests.get(f"{self.backend_url}/health", timeout=2.5)
-            if resp.status_code == 200:
-                self._is_online = True
-                return {"online": True, "mode": "REST_API", "data": resp.json()}
-        except Exception:
-            pass
+        resp = self._request("GET", "/health", timeout=self._http_timeout(default_local=2.5, default_remote=25.0))
+        if resp is not None and resp.status_code == 200:
+            self._is_online = True
+            return {"online": True, "mode": "REST_API", "data": resp.json()}
         self._is_online = False
+        if not self._allow_direct_db_fallback():
+            return {
+                "online": False,
+                "mode": "REST_API_UNAVAILABLE",
+                "message": self.last_error or "Production FastAPI backend is temporarily unreachable."
+            }
         return {"online": False, "mode": "DIRECT_DB", "message": "Backend offline, utilizing persistent local database."}
 
     @property
@@ -112,7 +170,7 @@ class DrishtiClient:
             resp = requests.post(
                 f"{self.backend_url}/auth/login",
                 json=payload,
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 data = resp.json()
@@ -128,7 +186,9 @@ class DrishtiClient:
             pass
 
         # 2. Fallback to direct DB
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             user = db.query(User).filter(User.username == username_clean).first()
             if not user or not verify_password(password, user.password_hash):
@@ -173,7 +233,7 @@ class DrishtiClient:
                 resp = requests.post(
                     f"{self.backend_url}/auth/logout",
                     headers=self._auth_headers(tok),
-                    timeout=3.0
+                    timeout=self._http_timeout()
                 )
                 if resp.status_code == 200:
                     self._auth_token = None
@@ -199,7 +259,7 @@ class DrishtiClient:
             resp = requests.get(
                 f"{self.backend_url}/auth/me",
                 headers=self._auth_headers(tok),
-                timeout=3.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 self._auth_token = tok
@@ -209,7 +269,9 @@ class DrishtiClient:
         except Exception:
             pass
 
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             user, err = self._authorize_direct_db(db, token=tok, allow_pending_change=True)
             if err or not user:
@@ -244,7 +306,7 @@ class DrishtiClient:
                 f"{self.backend_url}/auth/change-password",
                 headers=self._auth_headers(tok),
                 json={"current_password": current_password, "new_password": new_password},
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 return resp.json()
@@ -253,7 +315,9 @@ class DrishtiClient:
         except Exception:
             pass
 
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             user, err = self._authorize_direct_db(db, token=tok, allow_pending_change=True)
             if err or not user:
@@ -278,7 +342,7 @@ class DrishtiClient:
         """Public self-registration for Citizen accounts."""
         payload = {**user_data, "role": "Citizen"}
         try:
-            resp = requests.post(f"{self.backend_url}/auth/register", json=payload, timeout=4.0)
+            resp = requests.post(f"{self.backend_url}/auth/register", json=payload, timeout=self._http_timeout())
             if resp.status_code == 200:
                 return {"success": True, "user": resp.json()}
             if resp.status_code in (400, 403):
@@ -286,7 +350,9 @@ class DrishtiClient:
         except Exception:
             pass
 
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             uname = (user_data.get("username") or "").strip().lower()
             pwd = user_data.get("password") or ""
@@ -319,13 +385,15 @@ class DrishtiClient:
     def check_setup_status(self) -> Dict[str, Any]:
         """Check if an administrator account is initialized."""
         try:
-            resp = requests.get(f"{self.backend_url}/auth/setup-status", timeout=2.5)
+            resp = requests.get(f"{self.backend_url}/auth/setup-status", timeout=self._http_timeout())
             if resp.status_code == 200:
                 return resp.json()
         except Exception:
             pass
 
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'admin_configured': True, 'error': self.last_error or 'Backend unavailable'}
+        db = self._get_direct_db_session()
         try:
             admin_exists = db.query(User).filter(User.role == "Administrator", User.is_active == True).first() is not None
             return {"admin_configured": admin_exists}
@@ -336,7 +404,7 @@ class DrishtiClient:
         """Provision the primary administrator."""
         payload = {**admin_data, "role": "Administrator"}
         try:
-            resp = requests.post(f"{self.backend_url}/auth/setup-initial-admin", json=payload, timeout=4.0)
+            resp = requests.post(f"{self.backend_url}/auth/setup-initial-admin", json=payload, timeout=self._http_timeout())
             if resp.status_code == 200:
                 return {"success": True, "user": resp.json()}
             if resp.status_code in (400, 422):
@@ -344,7 +412,9 @@ class DrishtiClient:
         except Exception:
             pass
 
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             admin_exists = db.query(User).filter(User.role == "Administrator", User.is_active == True).first() is not None
             if admin_exists:
@@ -379,13 +449,15 @@ class DrishtiClient:
         """Issue password recovery token for an account."""
         clean_u = username.strip().lower()
         try:
-            resp = requests.post(f"{self.backend_url}/auth/forgot-password", params={"username": clean_u}, timeout=4.0)
+            resp = requests.post(f"{self.backend_url}/auth/forgot-password", params={"username": clean_u}, timeout=self._http_timeout())
             if resp.status_code == 200:
                 return resp.json()
         except Exception:
             pass
 
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             u = db.query(User).filter(User.username == clean_u).first()
             if not u:
@@ -401,7 +473,7 @@ class DrishtiClient:
             resp = requests.post(
                 f"{self.backend_url}/auth/reset-password",
                 params={"token": token, "new_password": new_password},
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 return resp.json()
@@ -414,7 +486,9 @@ class DrishtiClient:
         if not uname:
             return {"success": False, "error": "Invalid or expired recovery token."}
 
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             u = db.query(User).filter(User.username == uname).first()
             if not u:
@@ -437,7 +511,7 @@ class DrishtiClient:
             resp = requests.get(
                 f"{self.backend_url}/auth/users",
                 headers=self._auth_headers(token),
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 return resp.json()
@@ -446,7 +520,9 @@ class DrishtiClient:
         except Exception:
             pass
 
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return []
+        db = self._get_direct_db_session()
         try:
             _, err = self._authorize_direct_db(db, allowed_roles=["Administrator"], token=token)
             if err:
@@ -493,7 +569,7 @@ class DrishtiClient:
                 f"{self.backend_url}/auth/register",
                 json=payload,
                 headers=self._auth_headers(token),
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 u = resp.json()
@@ -503,7 +579,9 @@ class DrishtiClient:
         except Exception:
             pass
 
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             if role in ("Administrator", "Emergency Responder"):
                 _, err = self._authorize_direct_db(db, allowed_roles=["Administrator"], token=token)
@@ -543,7 +621,7 @@ class DrishtiClient:
                 f"{self.backend_url}/auth/users/{user_id}/status",
                 params={"is_active": is_active},
                 headers=self._auth_headers(token),
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 return {"success": True, "user": resp.json()}
@@ -552,7 +630,9 @@ class DrishtiClient:
         except Exception:
             pass
 
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             actor, err = self._authorize_direct_db(db, allowed_roles=["Administrator"], token=token)
             if err or not actor:
@@ -578,22 +658,25 @@ class DrishtiClient:
         severity: Optional[str] = None,
         verification_status: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        """Retrieve incidents from API or fallback DB."""
-        try:
-            params = {}
-            if status: params["status"] = status
-            if disaster_type: params["disaster_type"] = disaster_type
-            if severity: params["severity"] = severity
-            if verification_status: params["verification_status"] = verification_status
-            
-            resp = requests.get(f"{self.backend_url}/incidents/", params=params, timeout=4.0)
+        """Retrieve incidents from FastAPI backend (or local DB in dev-only offline mode)."""
+        params = {}
+        if status: params["status"] = status
+        if disaster_type: params["disaster_type"] = disaster_type
+        if severity: params["severity"] = severity
+        if verification_status: params["verification_status"] = verification_status
+
+        resp = self._request("GET", "/incidents/", params=params, headers=self._auth_headers())
+        if resp is not None:
             if resp.status_code == 200:
                 return resp.json()
-        except Exception:
-            pass
+            self.last_error = f"GET /incidents/ returned HTTP {resp.status_code}"
+            logger.warning("GET /incidents/ returned HTTP %s", resp.status_code)
 
-        # Fallback to direct DB
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return []
+
+        # Local development fallback to direct DB
+        db = self._get_direct_db_session()
         try:
             query = db.query(Incident)
             if status:
@@ -643,14 +726,16 @@ class DrishtiClient:
     def create_incident(self, incident_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create new incident with audit logging."""
         try:
-            resp = requests.post(f"{self.backend_url}/incidents/", json=incident_data, timeout=4.0)
+            resp = requests.post(f"{self.backend_url}/incidents/", json=incident_data, timeout=self._http_timeout())
             if resp.status_code == 200:
                 return resp.json()
         except Exception:
             pass
 
         # Fallback to direct DB
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             count = db.query(Incident).count()
             incident_code = f"INC-{2043 + count}"
@@ -737,7 +822,7 @@ class DrishtiClient:
                 f"{self.backend_url}/incidents/{incident_id}",
                 json={"status": new_status, "actor_name": actor_name, "action_notes": notes},
                 headers=self._auth_headers(),
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 return resp.json()
@@ -747,7 +832,9 @@ class DrishtiClient:
             pass
 
         # Fallback to direct DB
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             _, err = self._authorize_direct_db(db, allowed_roles=["Administrator", "Emergency Responder"])
             if err:
@@ -777,7 +864,28 @@ class DrishtiClient:
 
     def get_audit_logs(self, incident_id: int) -> List[Dict[str, Any]]:
         """Fetch audit log history for an incident."""
-        db = SessionLocal()
+        resp = self._request("GET", f"/incidents/{incident_id}", headers=self._auth_headers())
+        if resp is not None:
+            if resp.status_code == 200:
+                logs = resp.json().get("audit_logs", [])
+                return [
+                    {
+                        "id": l.get("id"),
+                        "action": l.get("action"),
+                        "old_status": l.get("old_status"),
+                        "new_status": l.get("new_status"),
+                        "actor_name": l.get("actor_name"),
+                        "notes": l.get("notes"),
+                        "timestamp": str(l.get("timestamp", ""))[:16].replace("T", " "),
+                    }
+                    for l in logs
+                ]
+            self.last_error = f"GET /incidents/{incident_id} returned HTTP {resp.status_code}"
+
+        if not self._allow_direct_db_fallback():
+            return []
+
+        db = self._get_direct_db_session()
         try:
             logs = db.query(IncidentAuditLog).filter(
                 IncidentAuditLog.incident_id == incident_id
@@ -804,13 +912,15 @@ class DrishtiClient:
         """Retrieve emergency resources."""
         try:
             params = {"status": status} if status else {}
-            resp = requests.get(f"{self.backend_url}/resources/", params=params, timeout=4.0)
+            resp = requests.get(f"{self.backend_url}/resources/", params=params, timeout=self._http_timeout())
             if resp.status_code == 200:
                 return resp.json()
         except Exception:
             pass
 
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return []
+        db = self._get_direct_db_session()
         try:
             query = db.query(Resource)
             if status:
@@ -845,7 +955,7 @@ class DrishtiClient:
                 f"{self.backend_url}/resources/{resource_id}/dispatch",
                 json={"incident_id": incident_id, "notes": notes},
                 headers=self._auth_headers(),
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 return resp.json()
@@ -855,7 +965,9 @@ class DrishtiClient:
             pass
 
         # Fallback to direct DB
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             _, err = self._authorize_direct_db(db, allowed_roles=["Administrator", "Emergency Responder"])
             if err:
@@ -899,7 +1011,7 @@ class DrishtiClient:
                 f"{self.backend_url}/verification/{incident_id}/action",
                 json={"new_status": new_status, "verifier_name": verifier, "notes": notes},
                 headers=self._auth_headers(),
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 return resp.json()
@@ -909,7 +1021,9 @@ class DrishtiClient:
             pass
 
         # Fallback DB
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             _, err = self._authorize_direct_db(db, allowed_roles=["Administrator", "Emergency Responder"])
             if err:
@@ -954,7 +1068,7 @@ class DrishtiClient:
     def get_analytics(self) -> Dict[str, Any]:
         """Get aggregated analytics summary."""
         try:
-            resp = requests.get(f"{self.backend_url}/analytics/summary", timeout=4.0)
+            resp = requests.get(f"{self.backend_url}/analytics/summary", timeout=self._http_timeout())
             if resp.status_code == 200:
                 return resp.json()
         except Exception:
@@ -962,7 +1076,9 @@ class DrishtiClient:
 
         # Fallback DB
         from backend.routes.analytics import get_analytics_summary
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {}
+        db = self._get_direct_db_session()
         try:
             return get_analytics_summary(db=db)
         finally:
@@ -979,14 +1095,16 @@ class DrishtiClient:
                 params["risk_level"] = risk_level
             if status:
                 params["status"] = status
-            resp = requests.get(f"{self.backend_url}/alerts/", params=params, timeout=4.0)
+            resp = requests.get(f"{self.backend_url}/alerts/", params=params, timeout=self._http_timeout())
             if resp.status_code == 200:
                 return resp.json()
         except Exception:
             pass
 
         # Fallback direct DB
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return []
+        db = self._get_direct_db_session()
         try:
             q = db.query(EarlyWarningAlert)
             if risk_level:
@@ -1025,7 +1143,7 @@ class DrishtiClient:
                 f"{self.backend_url}/alerts/",
                 json=alert_data,
                 headers=self._auth_headers(),
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 return resp.json()
@@ -1035,7 +1153,9 @@ class DrishtiClient:
             pass
 
         # Fallback direct DB
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             _, err = self._authorize_direct_db(db, allowed_roles=["Administrator", "Emergency Responder"])
             if err:
@@ -1079,7 +1199,7 @@ class DrishtiClient:
                 f"{self.backend_url}/alerts/{alert_id}/approve",
                 params={"approver_name": approver_name},
                 headers=self._auth_headers(),
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 return resp.json()
@@ -1089,7 +1209,9 @@ class DrishtiClient:
             pass
 
         # Fallback direct DB
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             _, err = self._authorize_direct_db(db, allowed_roles=["Administrator"])
             if err:
@@ -1111,7 +1233,7 @@ class DrishtiClient:
                 f"{self.backend_url}/alerts/{alert_id}/acknowledge",
                 params={"acknowledged_by": responder_name},
                 headers=self._auth_headers(),
-                timeout=4.0
+                timeout=self._http_timeout()
             )
             if resp.status_code == 200:
                 return resp.json()
@@ -1121,7 +1243,9 @@ class DrishtiClient:
             pass
 
         # Fallback direct DB
-        db = SessionLocal()
+        if not self._allow_direct_db_fallback():
+            return {'success': False, 'error': self.last_error or 'Production backend is temporarily unavailable. Please retry in a few seconds.'}
+        db = self._get_direct_db_session()
         try:
             _, err = self._authorize_direct_db(db, allowed_roles=["Administrator", "Emergency Responder"])
             if err:

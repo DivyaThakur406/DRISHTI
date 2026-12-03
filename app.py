@@ -477,6 +477,9 @@ RESOURCES = [
 def load_live_incidents(force_refresh=False):
     if "incidents" not in st.session_state or force_refresh:
         raw_incidents = api_client.get_incidents()
+        if api_client.last_error and not raw_incidents:
+            st.warning("Connecting to GEOSHIELD backend service. Live incidents will appear once the backend responds.")
+            return st.session_state.get("incidents", [])
         inc_list = []
         for inc in raw_incidents:
             lifecycle = inc.get("status", "REPORTED")
@@ -509,6 +512,8 @@ def load_live_incidents(force_refresh=False):
 def load_live_resources(force_refresh=False):
     if "resources_data" not in st.session_state or force_refresh:
         raw_res = api_client.get_resources()
+        if api_client.last_error and not raw_res:
+            return st.session_state.get("resources_data", [])
         st.session_state.resources_data = [
             {
                 "id": r.get("id"),

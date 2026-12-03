@@ -21,9 +21,20 @@ def migrate_add_must_change_password(target_engine=None) -> bool:
 
     with eng.begin() as conn:
         conn.execute(
-            text("ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT 0")
+            text("ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE")
         )
     return True
+
+
+def run_migrations(target_engine=None) -> list[str]:
+    """Ensure all SQLAlchemy model tables exist and run safe idempotent migrations."""
+    from .database import Base
+    from . import models  # noqa: F401 - register all ORM models
+
+    eng = target_engine or engine
+    Base.metadata.create_all(bind=eng)
+    migrate_add_must_change_password(eng)
+    return inspect(eng).get_table_names()
 
 
 def rollback_must_change_password(target_engine=None) -> tuple[bool, str]:

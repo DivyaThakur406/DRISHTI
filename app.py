@@ -1,4 +1,5 @@
 import os
+import json
 import streamlit as st
 import pandas as pd
 import re
@@ -11,6 +12,7 @@ load_dotenv()
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
 from api_client import api_client
+from citizen_dashboard import CITIZEN_PAGES, render_citizen_page
 from backend.services.lifecycle import (
     LIFECYCLE_STAGES,
     STAGE_DETAILS,
@@ -1317,18 +1319,21 @@ def sidebar_navigation():
             "Data Intelligence",
         ]
     else:
-        available_pages = [
-            "Citizen Reports",
-            "Multi-Disaster & Warnings",
-            "Landslide Risk Monitoring",
-            "NER Risk Map",
-        ]
+        available_pages = list(CITIZEN_PAGES)
 
     st.sidebar.markdown("### NAVIGATION")
+
+    default_idx = 0
+    nav_target = st.session_state.pop("citizen_nav_target", None)
+    if nav_target in available_pages:
+        default_idx = available_pages.index(nav_target)
+        st.session_state["sidebar_nav_radio"] = nav_target
 
     page = st.sidebar.radio(
         "Navigation",
         available_pages,
+        index=default_idx,
+        key="sidebar_nav_radio",
         label_visibility="collapsed"
     )
 
@@ -3377,38 +3382,64 @@ def incident_verification():
         for sig in eval_score["verification_signals"]:
             st.markdown(f"- {sig}")
 
-    # Verification Decision Action Panel
-    st.markdown('<div class="section-title">⚖️ Responder Verification Decision</div>', unsafe_allow_html=True)
-    st.caption("Verification decisions immediately update the permanent database records and advance the incident lifecycle.")
+    # --------------------------------------------------------
+    # LIVE ENVIRONMENTAL & ML RISK CROSS-CHECK FOR VERIFICATION
+    # --------------------------------------------------------
+    st.markdown('<div class="section-title">🌦️ Environmental & ML Risk Cross-Check</div>', unsafe_allow_html=True)
+    inc_loc = (selected_incident.get("location") or "").lower()
+    matched_hub = next(
+        (h["region"] for h in MONITORING_HUBS_V2 if h["region"].lower() in inc_loc or inc_loc in h["region"].lower()),
+        "Sikkim" if "sikkim" in inc_loc else "Jammu & Kashmir" if ("kashmir" in inc_loc or "ramban" in inc_loc or "srinagar" in inc_loc) else "Sikkim"
+    )
+    try:
+        env_check = run_live_prediction(matched_hub)
+        ec1, ec2, ec3 = st.columns(3)
+        ec1.metric("Cross-Check Hub", matched_hub)
+        ec2.metric("ML Susceptibility", f"{env_check.get('risk_level', 'N/A')} ({env_check.get('risk_score', 0)}/100)")
+        ec3.metric("Telemetry Mode", env_check.get("data_type", "HISTORICAL"))
+    except Exception as _ec_err:
+        st.caption(f"Environmental cross-check unavailable: {_ec_err}")
 
-    v_c1, v_c2, v_c3, v_c4 = st.columns(4)
+    # Verification Decision Action Panel
+    st.markdown('<div class="section-title">⚖️ Admin / Responder Verification Decision</div>', unsafe_allow_html=True)
+    verif_notes = st.text_input("Verification Audit Notes", placeholder="Enter field/sensor corroboration notes...", key=f"ver_notes_{db_id}")
+    st.caption("Decisions immediately persist to the database with verified_by / verified_at audit metadata.")
+
+    v_c1, v_c2, v_c3, v_c4, v_c5 = st.columns(5)
 
     with v_c1:
-        if st.button("✓ VERIFY INCIDENT", key=f"btn_ver_{db_id}", use_container_width=True, type="primary"):
-            api_client.verify_incident(db_id, "VERIFIED", st.session_state.get("username", "Responder"), "Verified through responder review and corroborated field signals.")
+        if st.button("✓ VERIFY", key=f"btn_ver_{db_id}", use_container_width=True, type="primary"):
+            api_client.verify_incident(db_id, "VERIFIED", st.session_state.get("username", "Responder"), verif_notes or "Verified through admin/responder review.")
             load_live_incidents(force_refresh=True)
             st.success("✓ Incident marked as officially VERIFIED!")
             st.rerun()
 
     with v_c2:
-        if st.button("📑 CORROBORATE (+1 Evidence)", key=f"btn_corr_{db_id}", use_container_width=True):
-            api_client.verify_incident(db_id, "CORROBORATED", st.session_state.get("username", "Responder"), "Additional citizen/sensor evidence corroborated.")
+        if st.button("📑 CORROBORATE", key=f"btn_corr_{db_id}", use_container_width=True):
+            api_client.verify_incident(db_id, "CORROBORATED", st.session_state.get("username", "Responder"), verif_notes or "Additional citizen/sensor evidence corroborated.")
             load_live_incidents(force_refresh=True)
             st.success("✓ Evidence count increased and confidence updated!")
             st.rerun()
 
     with v_c3:
-        if st.button("⚠️ MARK AS DUPLICATE", key=f"btn_dup_{db_id}", use_container_width=True):
-            api_client.verify_incident(db_id, "DUPLICATE", st.session_state.get("username", "Responder"), "Marked duplicate of existing verified cluster.")
+        if st.button("❌ FALSE ALARM", key=f"btn_rej_{db_id}", use_container_width=True):
+            api_client.verify_incident(db_id, "FALSE_ALARM", st.session_state.get("username", "Responder"), verif_notes or "Investigated and dismissed as false alarm.")
             load_live_incidents(force_refresh=True)
-            st.info("ℹ Incident marked as DUPLICATE and archived.")
+            st.warning("⚠️ Incident marked as FALSE ALARM and archived.")
             st.rerun()
 
     with v_c4:
-        if st.button("❌ REJECT / FALSE ALARM", key=f"btn_rej_{db_id}", use_container_width=True):
-            api_client.verify_incident(db_id, "REJECTED", st.session_state.get("username", "Responder"), "Investigated and dismissed as false signal.")
+        if st.button("✅ RESOLVED", key=f"btn_res_{db_id}", use_container_width=True):
+            api_client.verify_incident(db_id, "RESOLVED", st.session_state.get("username", "Responder"), verif_notes or "Incident response completed and resolved.")
             load_live_incidents(force_refresh=True)
-            st.warning("⚠️ Incident rejected and archived.")
+            st.success("✓ Incident marked as RESOLVED!")
+            st.rerun()
+
+    with v_c5:
+        if st.button("⚠️ DUPLICATE", key=f"btn_dup_{db_id}", use_container_width=True):
+            api_client.verify_incident(db_id, "DUPLICATE", st.session_state.get("username", "Responder"), verif_notes or "Marked duplicate of existing verified cluster.")
+            load_live_incidents(force_refresh=True)
+            st.info("ℹ Incident marked as DUPLICATE and archived.")
             st.rerun()
 
 
@@ -3773,6 +3804,36 @@ def resource_allocation():
             st.info("⚡ Status updated to: DISPATCHED across Emergency Network")
         else:
             st.error("No available rescue team can currently be assigned.")
+
+    st.divider()
+    st.markdown('<div class="section-title">🆘 Incoming Citizen SOS & Resource Requests</div>', unsafe_allow_html=True)
+    sos_q = api_client.get_sos_requests()
+    req_q = api_client.get_resource_requests()
+    t_sos, t_req = st.tabs([f"🚨 Citizen SOS ({len(sos_q)})", f"📦 Resource Requests ({len(req_q)})"])
+    with t_sos:
+        if not sos_q:
+            st.caption("No active citizen SOS requests.")
+        for s in sos_q[:10]:
+            with st.expander(f"{s['sos_code']} | {s['category']} — {s['location']} ({s['status']})"):
+                st.write(s.get("description") or "No description provided.")
+                new_s = st.selectbox("Update SOS Status", ["DISPATCH_REQUESTED", "ACKNOWLEDGED", "RESPONDER_DISPATCHED", "RESOLVED", "CANCELLED"], key=f"sos_st_{s['id']}")
+                notes_s = st.text_input("Responder Notes", value=s.get("responder_notes", ""), key=f"sos_nt_{s['id']}")
+                if st.button("Update SOS", key=f"sos_btn_{s['id']}"):
+                    api_client.update_sos_request(s["id"], {"status": new_s, "responder_notes": notes_s})
+                    st.success("SOS updated.")
+                    st.rerun()
+    with t_req:
+        if not req_q:
+            st.caption("No citizen resource requests.")
+        for r in req_q[:10]:
+            with st.expander(f"{r['request_code']} | {r['category']} x{r['quantity_or_people']} — {r['location']} ({r['status']})"):
+                st.write(r.get("details") or "No extra details.")
+                new_r = st.selectbox("Update Request Status", ["SUBMITTED", "UNDER_REVIEW", "APPROVED", "FULFILLING", "DELIVERED", "REJECTED"], key=f"req_st_{r['id']}")
+                notes_r = st.text_input("Coordinator Notes", value=r.get("admin_notes", ""), key=f"req_nt_{r['id']}")
+                if st.button("Update Request", key=f"req_btn_{r['id']}"):
+                    api_client.update_resource_request(r["id"], {"status": new_r, "admin_notes": notes_r})
+                    st.success("Resource request updated.")
+                    st.rerun()
 
 def citizen_reports():
 
@@ -4497,7 +4558,9 @@ def data_intelligence_dashboard():
 
     STATUS_COLORS = {
         "INTEGRATED":             ("#052e1a", "#1a7a44", "#86efac", "🟢 LIVE"),
+        "ACTIVE_FALLBACK":        ("#0d2a22", "#1f6f54", "#6ee7b7", "🟢 FALLBACK ACTIVE"),
         "PARTIAL":                ("#1a2e05", "#4a7a1a", "#bef264", "🔵 PARTIAL"),
+        "OPTIONAL":               ("#1a1a2e", "#3d3d7a", "#a5b4fc", "📋 OPTIONAL"),
         "PENDING":                ("#2e1a05", "#7a4a1a", "#fde68a", "🟡 PENDING"),
         "PENDING_CREDENTIALS":    ("#2e1a05", "#7a4a1a", "#fde68a", "🔑 NEEDS AUTH"),
         "DOCUMENTED":             ("#1a1a2e", "#3d3d7a", "#a5b4fc", "📋 DOCUMENTED"),
@@ -4640,7 +4703,9 @@ def data_intelligence_dashboard():
         except Exception as e:
             fc = {"status": "UNAVAILABLE", "error": str(e)}
 
-    if fc.get("status") == "LIVE":
+    if fc.get("status") in ("LIVE", "CACHED"):
+        if fc.get("rate_limit_notice"):
+            st.info(f"⏱️ {fc['rate_limit_notice']}")
         daily = fc.get("daily", [])
         if daily:
             df_fc = pd.DataFrame(daily)
@@ -4659,10 +4724,12 @@ def data_intelligence_dashboard():
             if "Total Rain (mm)" in df_fc.columns:
                 st.bar_chart(df_fc.set_index("Date")["Total Rain (mm)"])
 
-        st.caption(f"Source: {fc.get('source')} | Fetched: {fc.get('fetched_at')} | License: {fc.get('license')}")
+        st.caption(f"Source: {fc.get('source')} | Status: {fc.get('status')} | Fetched: {fc.get('fetched_at')} | License: {fc.get('license')}")
+    elif fc.get("status") == "RATE_LIMITED":
+        st.warning(f"⏱️ Rate-limited by Open-Meteo (HTTP 429): {fc.get('error', 'Too Many Requests')}. Please retry shortly; cached results will be served automatically once populated.")
     else:
         st.warning(f"Forecast unavailable: {fc.get('error', 'Unknown error')}")
-        st.info("Open-Meteo forecast requires internet access. Status: " + fc.get("status", "?"))
+        st.info("Status: " + fc.get("status", "UNAVAILABLE"))
 
     st.divider()
 
@@ -4998,7 +5065,9 @@ elif (st.session_state.get("user_data") or {}).get("must_change_password"):
 else:
     selected_page = sidebar_navigation()
 
-    if selected_page == "Admin Governance & Users":
+    if selected_page in CITIZEN_PAGES:
+        render_citizen_page(selected_page)
+    elif selected_page == "Admin Governance & Users":
         admin_governance_panel()
     elif selected_page == "Command Center":
         command_center()

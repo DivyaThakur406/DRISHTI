@@ -15,7 +15,8 @@ from .routes import (
     landslide,
     alerts,
     analytics,
-    environmental
+    environmental,
+    citizen,
 )
 from .seed import seed_database
 
@@ -69,6 +70,7 @@ app.include_router(landslide.router)
 app.include_router(alerts.router)
 app.include_router(analytics.router)
 app.include_router(environmental.router)
+app.include_router(citizen.router)
 
 
 @app.get("/")

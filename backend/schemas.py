@@ -191,6 +191,8 @@ class IncidentResponse(BaseModel):
     verification_status: str
     verification_confidence: float
     evidence_count: int
+    verified_by: Optional[str] = None
+    verified_at: Optional[datetime] = None
     assigned_resource_id: Optional[int] = None
     created_at: datetime
     updated_at: datetime
@@ -273,3 +275,123 @@ class LandslideRiskOutput(BaseModel):
     explanation: Optional[str] = ""
     top_factors: Optional[List[dict]] = []
     model_version: Optional[str] = "v2.0"
+
+
+# -------------------------------------------------------------
+# Citizen Platform Schemas
+# -------------------------------------------------------------
+class CitizenProfileUpdate(BaseModel):
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = ""
+    address: Optional[str] = ""
+    saved_location: Optional[str] = ""
+    saved_latitude: Optional[float] = 0.0
+    saved_longitude: Optional[float] = 0.0
+    emergency_contact_name: Optional[str] = ""
+    emergency_contact_phone: Optional[str] = ""
+    emergency_contact_relation: Optional[str] = ""
+    preferred_language: Optional[str] = "English"
+    notify_critical_alerts: Optional[bool] = True
+    notify_local_warnings: Optional[bool] = True
+    notify_incident_updates: Optional[bool] = True
+    location_permission: Optional[bool] = False
+    share_location_on_sos: Optional[bool] = True
+    hide_personal_details_publicly: Optional[bool] = True
+
+
+class CitizenProfileResponse(BaseModel):
+    user_id: int
+    username: str
+    full_name: str
+    email: str
+    phone: str = ""
+    address: str = ""
+    saved_location: str = ""
+    saved_latitude: float = 0.0
+    saved_longitude: float = 0.0
+    emergency_contact_name: str = ""
+    emergency_contact_phone: str = ""
+    emergency_contact_relation: str = ""
+    preferred_language: str = "English"
+    notify_critical_alerts: bool = True
+    notify_local_warnings: bool = True
+    notify_incident_updates: bool = True
+    location_permission: bool = False
+    share_location_on_sos: bool = True
+    hide_personal_details_publicly: bool = True
+
+
+class SOSRequestCreate(BaseModel):
+    category: str = Field(..., min_length=2, max_length=60)
+    description: Optional[str] = ""
+    location: str = Field(..., min_length=2, max_length=150)
+    latitude: float = 0.0
+    longitude: float = 0.0
+    contact_phone: Optional[str] = ""
+
+
+class SOSRequestUpdate(BaseModel):
+    status: str
+    assigned_resource_id: Optional[int] = None
+    responder_notes: Optional[str] = ""
+
+
+class SOSRequestResponse(BaseModel):
+    id: int
+    sos_code: str
+    user_id: int
+    category: str
+    description: str
+    location: str
+    latitude: float
+    longitude: float
+    contact_phone: str
+    status: str
+    linked_incident_id: Optional[int] = None
+    assigned_resource_id: Optional[int] = None
+    responder_notes: str
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ResourceRequestCreate(BaseModel):
+    category: str = Field(..., min_length=2, max_length=60)
+    quantity_or_people: int = Field(1, ge=1, le=10000)
+    urgency: str = "HIGH"
+    location: str = Field(..., min_length=2, max_length=150)
+    latitude: float = 0.0
+    longitude: float = 0.0
+    contact_phone: Optional[str] = ""
+    details: Optional[str] = ""
+
+
+class ResourceRequestUpdate(BaseModel):
+    status: str
+    assigned_resource_id: Optional[int] = None
+    admin_notes: Optional[str] = ""
+
+
+class ResourceRequestResponse(BaseModel):
+    id: int
+    request_code: str
+    user_id: int
+    category: str
+    quantity_or_people: int
+    urgency: str
+    location: str
+    latitude: float
+    longitude: float
+    contact_phone: str
+    details: str
+    status: str
+    assigned_resource_id: Optional[int] = None
+    admin_notes: str
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True

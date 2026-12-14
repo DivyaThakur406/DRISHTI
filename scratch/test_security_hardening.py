@@ -129,11 +129,18 @@ class TestSecurityHardening(unittest.TestCase):
                     if "users" in inspect(copy_engine).get_table_names()
                     else 0
                 )
-                orig_incidents = s.query(Incident).count()
+                orig_incidents = s.execute(text("SELECT COUNT(*) FROM incidents")).scalar()
                 orig_resources = s.query(Resource).count()
 
+            # Ensure clean pre-migration state on copy_engine if drishti.db was already migrated
+            if "must_change_password" in {c["name"] for c in inspect(copy_engine).get_columns("users")}:
+                rollback_must_change_password(copy_engine)
+
             # Migrate
+            from backend.migrations import migrate_add_reporter_user_id, migrate_add_verification_metadata
             migrated = migrate_add_must_change_password(copy_engine)
+            migrate_add_reporter_user_id(copy_engine)
+            migrate_add_verification_metadata(copy_engine)
             self.assertTrue(migrated)
             cols = {c["name"] for c in inspect(copy_engine).get_columns("users")}
             self.assertIn("must_change_password", cols)

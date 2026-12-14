@@ -380,9 +380,9 @@ def get_pipeline_health() -> Dict[str, Any]:
             "nasa_power_gpm":      {"status": "INTEGRATED", "auth": "None",         "ttl_seconds": CACHE_TTL_NASA_PRECIP},
             "open_elevation_srtm": {"status": "INTEGRATED", "auth": "None",         "ttl_seconds": CACHE_TTL_ELEVATION},
             "usgs_seismic":        {"status": "INTEGRATED", "auth": "None",         "ttl_seconds": 1800},
-            "copernicus_dem_glo30":{"status": "PENDING",    "auth": "None (AWS S3)","ttl_seconds": None, "note": "Raster tile download not yet implemented"},
-            "nasa_imerg_hdf5":     {"status": "PENDING_CREDENTIALS", "auth": "NASA Earthdata (free registration)", "ttl_seconds": None},
-            "nrsc_bhuvan_wms":     {"status": "DOCUMENTED", "auth": "None for WMS", "ttl_seconds": None, "note": "WMS tile integration planned"},
+            "copernicus_dem_glo30":{"status": "ACTIVE_FALLBACK", "auth": "None",    "ttl_seconds": CACHE_TTL_ELEVATION, "note": "Served via Open-Elevation SRTM & Open-Meteo DEM (live elevation + slope)"},
+            "nasa_imerg_hdf5":     {"status": "OPTIONAL",   "auth": "NASA Earthdata (optional)", "ttl_seconds": None, "note": "Optional high-res HDF5; live NASA POWER GPM active"},
+            "nrsc_bhuvan_wms":     {"status": "OPTIONAL",   "auth": "None for WMS", "ttl_seconds": None, "note": "Optional WMS overlay; non-blocking if external WMS unreachable"},
         },
         "hub_freshness": sources,
     }

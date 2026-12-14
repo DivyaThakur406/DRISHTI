@@ -37,7 +37,7 @@ def execute_verification_action(
     old_status = incident.status
     new_verif = action.new_status.upper()
     
-    valid_verif = ["VERIFIED", "CORROBORATED", "DUPLICATE", "CONFLICTING", "REJECTED", "PENDING"]
+    valid_verif = ["VERIFIED", "CORROBORATED", "DUPLICATE", "CONFLICTING", "REJECTED", "FALSE_ALARM", "RESOLVED", "PENDING"]
     if new_verif not in valid_verif:
         raise HTTPException(status_code=400, detail=f"Invalid verification status. Must be one of: {valid_verif}")
 
@@ -52,16 +52,27 @@ def execute_verification_action(
             incident.status = "VERIFIED"
             new_status = "VERIFIED"
         incident.verification_confidence = max(incident.verification_confidence, 85.0)
+        incident.verified_by = current_user.username
+        incident.verified_at = datetime.utcnow()
     elif new_verif == "CORROBORATED":
         incident.verification_confidence = max(incident.verification_confidence, 75.0)
         incident.evidence_count += 1
-    elif new_verif == "REJECTED":
+    elif new_verif in ("REJECTED", "FALSE_ALARM"):
         incident.status = "ARCHIVED"
         new_status = "ARCHIVED"
         incident.verification_confidence = 10.0
+        incident.verified_by = current_user.username
+        incident.verified_at = datetime.utcnow()
+    elif new_verif == "RESOLVED":
+        incident.status = "RESOLVED"
+        new_status = "RESOLVED"
+        incident.verified_by = current_user.username
+        incident.verified_at = datetime.utcnow()
     elif new_verif == "DUPLICATE":
         incident.status = "ARCHIVED"
         new_status = "ARCHIVED"
+        incident.verified_by = current_user.username
+        incident.verified_at = datetime.utcnow()
 
     incident.updated_at = datetime.utcnow()
     db.commit()

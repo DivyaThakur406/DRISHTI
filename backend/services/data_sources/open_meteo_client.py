@@ -8,12 +8,39 @@ API base: https://api.open-meteo.com/v1/forecast
 Docs:     https://open-meteo.com/en/docs
 License:  CC BY 4.0 – attribution required; no commercial restrictions for public safety use.
 """
+import copy
 import time
 import requests
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 REQUEST_TIMEOUT = 6.0  # seconds
+CACHE_TTL_SECONDS = 900  # 15 minutes
+_OPEN_METEO_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+
+
+def _cache_lookup(key: str, allow_stale: bool = False) -> Optional[Dict[str, Any]]:
+    entry = _OPEN_METEO_CACHE.get(key)
+    if not entry:
+        return None
+    ts, payload = entry
+    if allow_stale or (time.time() - ts) < CACHE_TTL_SECONDS:
+        return copy.deepcopy(payload)
+    return None
+
+
+def _cache_store(key: str, payload: Dict[str, Any]) -> None:
+    _OPEN_METEO_CACHE[key] = (time.time(), copy.deepcopy(payload))
+
+
+def _get_with_retry(url: str, params: Dict[str, Any]) -> requests.Response:
+    """Perform GET with single backoff retry on HTTP 429 Too Many Requests."""
+    resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
+    if resp.status_code == 429:
+        time.sleep(0.8)
+        resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
+    resp.raise_for_status()
+    return resp
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -58,10 +85,15 @@ def fetch_current_weather(lat: float, lon: float) -> Dict[str, Any]:
         "timezone": "auto",
         "forecast_days": 1,
     }
+    cache_key = f"current:{round(lat, 3)}:{round(lon, 3)}"
+    cached = _cache_lookup(cache_key, allow_stale=False)
+    if cached is not None:
+        cached["from_cache"] = True
+        return cached
+
     fetched_at = _now_utc()
     try:
-        resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
-        resp.raise_for_status()
+        resp = _get_with_retry(url, params)
         data = resp.json()
 
         cur = data.get("current", {})
@@ -72,7 +104,7 @@ def fetch_current_weather(lat: float, lon: float) -> Dict[str, Any]:
         precip_24h = _safe_float(precip_daily) if precip_daily is not None \
             else _safe_float(cur.get("rain", cur.get("precipitation", 0.0))) * 12.0
 
-        return {
+        payload = {
             "status": "LIVE",
             "source": "Open-Meteo Current Weather API (ECMWF / ICON)",
             "source_url": "https://api.open-meteo.com",
@@ -101,10 +133,42 @@ def fetch_current_weather(lat: float, lon: float) -> Dict[str, Any]:
                 ),
             },
         }
+        _cache_store(cache_key, payload)
+        return payload
+    except requests.exceptions.HTTPError as exc:
+        stale = _cache_lookup(cache_key, allow_stale=True)
+        is_429 = exc.response is not None and exc.response.status_code == 429
+        if stale is not None:
+            stale["status"] = "CACHED"
+            stale["stale"] = True
+            stale["rate_limit_notice"] = (
+                f"Open-Meteo rate limit (HTTP 429); serving cached observation from {stale.get('fetched_at')}."
+                if is_429 else f"Open-Meteo HTTP error ({exc}); serving cached observation."
+            )
+            return stale
+        return {
+            "status": "RATE_LIMITED" if is_429 else "UNAVAILABLE",
+            "error": "Open-Meteo rate-limited (HTTP 429 Too Many Requests). Try again in a few minutes." if is_429 else str(exc),
+            "fetched_at": fetched_at,
+            "source": "Open-Meteo Current Weather API",
+            "coordinates": {"latitude": lat, "longitude": lon},
+        }
     except requests.exceptions.Timeout:
+        stale = _cache_lookup(cache_key, allow_stale=True)
+        if stale is not None:
+            stale["status"] = "CACHED"
+            stale["stale"] = True
+            stale["rate_limit_notice"] = "Open-Meteo request timed out; serving cached observation."
+            return stale
         return {"status": "UNAVAILABLE", "error": "Request timed out", "fetched_at": fetched_at,
                 "source": "Open-Meteo Current Weather API", "coordinates": {"latitude": lat, "longitude": lon}}
     except requests.exceptions.ConnectionError:
+        stale = _cache_lookup(cache_key, allow_stale=True)
+        if stale is not None:
+            stale["status"] = "CACHED"
+            stale["stale"] = True
+            stale["rate_limit_notice"] = "Open-Meteo network unreachable; serving cached observation."
+            return stale
         return {"status": "UNAVAILABLE", "error": "Network unreachable", "fetched_at": fetched_at,
                 "source": "Open-Meteo Current Weather API", "coordinates": {"latitude": lat, "longitude": lon}}
     except Exception as exc:
@@ -144,10 +208,15 @@ def fetch_hourly_forecast(lat: float, lon: float, days: int = 7) -> Dict[str, An
         "timezone": "auto",
         "forecast_days": days,
     }
+    cache_key = f"hourly:{round(lat, 3)}:{round(lon, 3)}:{days}"
+    cached = _cache_lookup(cache_key, allow_stale=False)
+    if cached is not None:
+        cached["from_cache"] = True
+        return cached
+
     fetched_at = _now_utc()
     try:
-        resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
-        resp.raise_for_status()
+        resp = _get_with_retry(url, params)
         data = resp.json()
         hourly = data.get("hourly", {})
         times: List[str] = hourly.get("time", [])
@@ -181,7 +250,7 @@ def fetch_hourly_forecast(lat: float, lon: float, days: int = 7) -> Dict[str, An
                 "soil_temperature_0cm_c": round(_h("soil_temperature_0cm", 15.0), 1),
             })
 
-        return {
+        payload = {
             "status": "LIVE",
             "source": "Open-Meteo Hourly Forecast API (ECMWF / ICON)",
             "source_url": "https://api.open-meteo.com",
@@ -202,10 +271,42 @@ def fetch_hourly_forecast(lat: float, lon: float, days: int = 7) -> Dict[str, An
             },
             "hourly": records,
         }
+        _cache_store(cache_key, payload)
+        return payload
+    except requests.exceptions.HTTPError as exc:
+        stale = _cache_lookup(cache_key, allow_stale=True)
+        is_429 = exc.response is not None and exc.response.status_code == 429
+        if stale is not None:
+            stale["status"] = "CACHED"
+            stale["stale"] = True
+            stale["rate_limit_notice"] = (
+                f"Open-Meteo rate limit (HTTP 429); serving cached hourly forecast from {stale.get('fetched_at')}."
+                if is_429 else f"Open-Meteo HTTP error ({exc}); serving cached hourly forecast."
+            )
+            return stale
+        return {
+            "status": "RATE_LIMITED" if is_429 else "UNAVAILABLE",
+            "error": "Open-Meteo rate-limited (HTTP 429 Too Many Requests). Try again in a few minutes." if is_429 else str(exc),
+            "fetched_at": fetched_at,
+            "source": "Open-Meteo Hourly Forecast API",
+            "coordinates": {"latitude": lat, "longitude": lon},
+        }
     except requests.exceptions.Timeout:
+        stale = _cache_lookup(cache_key, allow_stale=True)
+        if stale is not None:
+            stale["status"] = "CACHED"
+            stale["stale"] = True
+            stale["rate_limit_notice"] = "Open-Meteo request timed out; serving cached hourly forecast."
+            return stale
         return {"status": "UNAVAILABLE", "error": "Request timed out", "fetched_at": fetched_at,
                 "source": "Open-Meteo Hourly Forecast API", "coordinates": {"latitude": lat, "longitude": lon}}
     except requests.exceptions.ConnectionError:
+        stale = _cache_lookup(cache_key, allow_stale=True)
+        if stale is not None:
+            stale["status"] = "CACHED"
+            stale["stale"] = True
+            stale["rate_limit_notice"] = "Open-Meteo network unreachable; serving cached hourly forecast."
+            return stale
         return {"status": "UNAVAILABLE", "error": "Network unreachable", "fetched_at": fetched_at,
                 "source": "Open-Meteo Hourly Forecast API", "coordinates": {"latitude": lat, "longitude": lon}}
     except Exception as exc:
@@ -243,10 +344,15 @@ def fetch_daily_forecast(lat: float, lon: float, days: int = 7) -> Dict[str, Any
         "timezone": "auto",
         "forecast_days": days,
     }
+    cache_key = f"daily:{round(lat, 3)}:{round(lon, 3)}:{days}"
+    cached = _cache_lookup(cache_key, allow_stale=False)
+    if cached is not None:
+        cached["from_cache"] = True
+        return cached
+
     fetched_at = _now_utc()
     try:
-        resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
-        resp.raise_for_status()
+        resp = _get_with_retry(url, params)
         data = resp.json()
         daily = data.get("daily", {})
         times: List[str] = daily.get("time", [])
@@ -276,7 +382,7 @@ def fetch_daily_forecast(lat: float, lon: float, days: int = 7) -> Dict[str, Any
                 "sunset": _ds("sunset"),
             })
 
-        return {
+        payload = {
             "status": "LIVE",
             "source": "Open-Meteo Daily Forecast API (ECMWF / ICON)",
             "source_url": "https://api.open-meteo.com",
@@ -293,10 +399,42 @@ def fetch_daily_forecast(lat: float, lon: float, days: int = 7) -> Dict[str, Any
             },
             "daily": records,
         }
+        _cache_store(cache_key, payload)
+        return payload
+    except requests.exceptions.HTTPError as exc:
+        stale = _cache_lookup(cache_key, allow_stale=True)
+        is_429 = exc.response is not None and exc.response.status_code == 429
+        if stale is not None:
+            stale["status"] = "CACHED"
+            stale["stale"] = True
+            stale["rate_limit_notice"] = (
+                f"Open-Meteo rate limit (HTTP 429); serving cached 7-day forecast from {stale.get('fetched_at')}."
+                if is_429 else f"Open-Meteo HTTP error ({exc}); serving cached 7-day forecast."
+            )
+            return stale
+        return {
+            "status": "RATE_LIMITED" if is_429 else "UNAVAILABLE",
+            "error": "Open-Meteo rate-limited (HTTP 429 Too Many Requests). Try again in a few minutes." if is_429 else str(exc),
+            "fetched_at": fetched_at,
+            "source": "Open-Meteo Daily Forecast API",
+            "coordinates": {"latitude": lat, "longitude": lon},
+        }
     except requests.exceptions.Timeout:
+        stale = _cache_lookup(cache_key, allow_stale=True)
+        if stale is not None:
+            stale["status"] = "CACHED"
+            stale["stale"] = True
+            stale["rate_limit_notice"] = "Open-Meteo request timed out; serving cached 7-day forecast."
+            return stale
         return {"status": "UNAVAILABLE", "error": "Request timed out", "fetched_at": fetched_at,
                 "source": "Open-Meteo Daily Forecast API", "coordinates": {"latitude": lat, "longitude": lon}}
     except requests.exceptions.ConnectionError:
+        stale = _cache_lookup(cache_key, allow_stale=True)
+        if stale is not None:
+            stale["status"] = "CACHED"
+            stale["stale"] = True
+            stale["rate_limit_notice"] = "Open-Meteo network unreachable; serving cached 7-day forecast."
+            return stale
         return {"status": "UNAVAILABLE", "error": "Network unreachable", "fetched_at": fetched_at,
                 "source": "Open-Meteo Daily Forecast API", "coordinates": {"latitude": lat, "longitude": lon}}
     except Exception as exc:

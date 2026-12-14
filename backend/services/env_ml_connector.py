@@ -138,7 +138,7 @@ def run_live_prediction(region_name: str) -> Dict[str, Any]:
     Returns prediction dict merged with provenance metadata.
     Refuses to predict if critical features are unavailable.
     """
-    from .ml.ml_predictor import predict_landslide_risk  # local import to avoid circular
+    from ..ml.ml_predictor import predict_landslide_risk  # local import to avoid circular
 
     prep = prepare_ml_features_from_hub(region_name)
 

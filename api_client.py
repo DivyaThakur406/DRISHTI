@@ -1260,6 +1260,110 @@ class DrishtiClient:
         finally:
             db.close()
 
+    # -------------------------------------------------------------
+    # Citizen Disaster Assistance Platform
+    # -------------------------------------------------------------
+    def _parse_api_response(self, resp: Optional[requests.Response], fallback_err: str) -> Dict[str, Any]:
+        if resp is None:
+            return {"success": False, "error": self.last_error or fallback_err}
+        try:
+            data = resp.json()
+        except Exception:
+            data = {}
+        if 200 <= resp.status_code < 300:
+            if isinstance(data, dict):
+                data.setdefault("success", True)
+                return data
+            return {"success": True, "data": data}
+        detail = data.get("detail") if isinstance(data, dict) else None
+        return {"success": False, "error": detail or f"HTTP {resp.status_code}"}
+
+    def get_citizen_profile(self) -> Dict[str, Any]:
+        resp = self._request("GET", "/citizen/profile", headers=self._auth_headers())
+        if resp is not None and resp.status_code == 200:
+            return resp.json()
+        return {}
+
+    def update_citizen_profile(self, profile_data: Dict[str, Any]) -> Dict[str, Any]:
+        resp = self._request("PUT", "/citizen/profile", json=profile_data, headers=self._auth_headers())
+        return self._parse_api_response(resp, "Unable to update profile.")
+
+    def upload_citizen_evidence(self, filename: str, file_bytes: bytes, content_type: str = "image/jpeg") -> Dict[str, Any]:
+        files = {"file": (filename, file_bytes, content_type)}
+        resp = self._request("POST", "/citizen/upload-evidence", files=files, headers=self._auth_headers())
+        return self._parse_api_response(resp, "Unable to upload evidence photo.")
+
+    def submit_citizen_incident(self, incident_data: Dict[str, Any]) -> Dict[str, Any]:
+        resp = self._request("POST", "/citizen/incidents", json=incident_data, headers=self._auth_headers())
+        return self._parse_api_response(resp, "Unable to submit incident report.")
+
+    def get_my_incidents(self) -> List[Dict[str, Any]]:
+        resp = self._request("GET", "/citizen/my-incidents", headers=self._auth_headers())
+        if resp is not None and resp.status_code == 200:
+            return resp.json()
+        return []
+
+    def create_sos_request(self, sos_data: Dict[str, Any]) -> Dict[str, Any]:
+        resp = self._request("POST", "/citizen/sos", json=sos_data, headers=self._auth_headers())
+        return self._parse_api_response(resp, "Unable to submit SOS request.")
+
+    def get_sos_requests(self) -> List[Dict[str, Any]]:
+        resp = self._request("GET", "/citizen/sos", headers=self._auth_headers())
+        if resp is not None and resp.status_code == 200:
+            return resp.json()
+        return []
+
+    def update_sos_request(self, sos_id: int, update_data: Dict[str, Any]) -> Dict[str, Any]:
+        resp = self._request("PATCH", f"/citizen/sos/{sos_id}", json=update_data, headers=self._auth_headers())
+        return self._parse_api_response(resp, "Unable to update SOS request.")
+
+    def create_resource_request(self, req_data: Dict[str, Any]) -> Dict[str, Any]:
+        resp = self._request("POST", "/citizen/resource-requests", json=req_data, headers=self._auth_headers())
+        return self._parse_api_response(resp, "Unable to submit resource request.")
+
+    def get_resource_requests(self) -> List[Dict[str, Any]]:
+        resp = self._request("GET", "/citizen/resource-requests", headers=self._auth_headers())
+        if resp is not None and resp.status_code == 200:
+            return resp.json()
+        return []
+
+    def update_resource_request(self, req_id: int, update_data: Dict[str, Any]) -> Dict[str, Any]:
+        resp = self._request("PATCH", f"/citizen/resource-requests/{req_id}", json=update_data, headers=self._auth_headers())
+        return self._parse_api_response(resp, "Unable to update resource request.")
+
+    def get_citizen_alerts(self) -> List[Dict[str, Any]]:
+        resp = self._request("GET", "/citizen/alerts", headers=self._auth_headers())
+        if resp is not None and resp.status_code == 200:
+            return resp.json()
+        return []
+
+    def set_alert_read_state(self, alert_id: int, is_read: bool = True) -> Dict[str, Any]:
+        resp = self._request(
+            "POST",
+            f"/citizen/alerts/{alert_id}/read",
+            params={"is_read": is_read},
+            headers=self._auth_headers(),
+        )
+        return self._parse_api_response(resp, "Unable to update alert read status.")
+
+    def get_nearby_services(
+        self,
+        lat: Optional[float] = None,
+        lon: Optional[float] = None,
+        category: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        params: Dict[str, Any] = {}
+        if lat is not None:
+            params["lat"] = lat
+        if lon is not None:
+            params["lon"] = lon
+        if category:
+            params["category"] = category
+        resp = self._request("GET", "/citizen/nearby-services", params=params, headers=self._auth_headers())
+        if resp is not None and resp.status_code == 200:
+            return resp.json()
+        return []
+
 
 # Singleton client instance
 api_client = DrishtiClient()

@@ -1,5 +1,5 @@
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Header, Query
 from sqlalchemy.orm import Session
 from typing import Optional, List
 
@@ -10,7 +10,7 @@ from ..schemas import (
     IncidentDetailResponse, IncidentAuditLogResponse
 )
 from ..services.ai_analyzer import analyze_incident
-from .auth import require_roles
+from .auth import require_roles, _extract_token_and_user
 
 router = APIRouter(
     prefix="/incidents",
@@ -21,8 +21,17 @@ router = APIRouter(
 @router.post("/", response_model=IncidentResponse)
 def create_incident(
     incident: IncidentCreate,
+    authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db)
 ):
+    reporter_uid = None
+    if authorization and authorization.startswith("Bearer "):
+        try:
+            _, auth_user = _extract_token_and_user(authorization, db)
+            reporter_uid = auth_user.id
+        except HTTPException:
+            pass
+
     # Determine next incident code
     count = db.query(Incident).count()
     incident_code = f"INC-{2043 + count}"
@@ -55,6 +64,7 @@ def create_incident(
         source=incident.source or "Citizen Report",
         reporter_name=incident.reporter_name or "Anonymous",
         reporter_contact=incident.reporter_contact or "",
+        reporter_user_id=reporter_uid,
         photo_path=incident.photo_path,
         verification_status="PENDING",
         verification_confidence=60.0,

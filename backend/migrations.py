@@ -26,6 +26,43 @@ def migrate_add_must_change_password(target_engine=None) -> bool:
     return True
 
 
+def migrate_add_reporter_user_id(target_engine=None) -> bool:
+    """Safely add reporter_user_id column to incidents table if absent."""
+    eng = target_engine or engine
+    inspector = inspect(eng)
+    if "incidents" not in inspector.get_table_names():
+        return False
+
+    columns = {col["name"] for col in inspector.get_columns("incidents")}
+    if "reporter_user_id" in columns:
+        return False
+
+    with eng.begin() as conn:
+        conn.execute(
+            text("ALTER TABLE incidents ADD COLUMN reporter_user_id INTEGER")
+        )
+    return True
+
+
+def migrate_add_verification_metadata(target_engine=None) -> bool:
+    """Safely add verified_by and verified_at columns to incidents table if absent."""
+    eng = target_engine or engine
+    inspector = inspect(eng)
+    if "incidents" not in inspector.get_table_names():
+        return False
+
+    columns = {col["name"] for col in inspector.get_columns("incidents")}
+    ran = False
+    with eng.begin() as conn:
+        if "verified_by" not in columns:
+            conn.execute(text("ALTER TABLE incidents ADD COLUMN verified_by VARCHAR(100)"))
+            ran = True
+        if "verified_at" not in columns:
+            conn.execute(text("ALTER TABLE incidents ADD COLUMN verified_at TIMESTAMP"))
+            ran = True
+    return ran
+
+
 def run_migrations(target_engine=None) -> list[str]:
     """Ensure all SQLAlchemy model tables exist and run safe idempotent migrations."""
     from .database import Base
@@ -34,6 +71,8 @@ def run_migrations(target_engine=None) -> list[str]:
     eng = target_engine or engine
     Base.metadata.create_all(bind=eng)
     migrate_add_must_change_password(eng)
+    migrate_add_reporter_user_id(eng)
+    migrate_add_verification_metadata(eng)
     return inspect(eng).get_table_names()
 
 

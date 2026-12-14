@@ -69,12 +69,15 @@ class Incident(Base):
     source = Column(String(100), default="AI Incident Analyzer")
     reporter_name = Column(String(100), default="Anonymous")
     reporter_contact = Column(String(50), default="")
+    reporter_user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     photo_path = Column(String(255), nullable=True)
     
     # Verification details
-    verification_status = Column(String(30), default="PENDING")  # PENDING, CORROBORATED, VERIFIED, DUPLICATE, CONFLICTING, REJECTED
+    verification_status = Column(String(30), default="PENDING")  # PENDING, CORROBORATED, VERIFIED, FALSE_ALARM, RESOLVED, DUPLICATE, CONFLICTING, REJECTED
     verification_confidence = Column(Float, default=50.0)
     evidence_count = Column(Integer, default=1)
+    verified_by = Column(String(100), nullable=True)
+    verified_at = Column(DateTime, nullable=True)
     
     # Resource assignment
     assigned_resource_id = Column(Integer, ForeignKey("resources.id"), nullable=True)
@@ -120,3 +123,77 @@ class EarlyWarningAlert(Base):
     approved_by = Column(String(100), nullable=True)
     acknowledged_by = Column(String(100), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CitizenProfile(Base):
+    __tablename__ = "citizen_profiles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), unique=True, nullable=False, index=True)
+    phone = Column(String(40), default="")
+    address = Column(String(255), default="")
+    saved_location = Column(String(100), default="")
+    saved_latitude = Column(Float, default=0.0)
+    saved_longitude = Column(Float, default=0.0)
+    emergency_contact_name = Column(String(100), default="")
+    emergency_contact_phone = Column(String(40), default="")
+    emergency_contact_relation = Column(String(50), default="")
+    preferred_language = Column(String(40), default="English")
+    notify_critical_alerts = Column(Boolean, default=True, nullable=False)
+    notify_local_warnings = Column(Boolean, default=True, nullable=False)
+    notify_incident_updates = Column(Boolean, default=True, nullable=False)
+    location_permission = Column(Boolean, default=False, nullable=False)
+    share_location_on_sos = Column(Boolean, default=True, nullable=False)
+    hide_personal_details_publicly = Column(Boolean, default=True, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class SOSRequest(Base):
+    __tablename__ = "sos_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    sos_code = Column(String(40), unique=True, index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    category = Column(String(60), nullable=False)
+    description = Column(Text, default="")
+    location = Column(String(150), nullable=False)
+    latitude = Column(Float, default=0.0)
+    longitude = Column(Float, default=0.0)
+    contact_phone = Column(String(40), default="")
+    status = Column(String(40), default="DISPATCH_REQUESTED", index=True)
+    linked_incident_id = Column(Integer, ForeignKey("incidents.id"), nullable=True)
+    assigned_resource_id = Column(Integer, ForeignKey("resources.id"), nullable=True)
+    responder_notes = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class ResourceRequest(Base):
+    __tablename__ = "resource_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    request_code = Column(String(40), unique=True, index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    category = Column(String(60), nullable=False)  # Food, Drinking Water, Medicines, Medical Assistance, Rescue Assistance, Temporary Shelter, Other
+    quantity_or_people = Column(Integer, default=1)
+    urgency = Column(String(30), default="HIGH")
+    location = Column(String(150), nullable=False)
+    latitude = Column(Float, default=0.0)
+    longitude = Column(Float, default=0.0)
+    contact_phone = Column(String(40), default="")
+    details = Column(Text, default="")
+    status = Column(String(40), default="SUBMITTED", index=True)  # SUBMITTED, UNDER_REVIEW, APPROVED, FULFILLING, DELIVERED, REJECTED
+    assigned_resource_id = Column(Integer, ForeignKey("resources.id"), nullable=True)
+    admin_notes = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AlertReadState(Base):
+    __tablename__ = "alert_read_states"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    alert_id = Column(Integer, ForeignKey("early_warning_alerts.id"), nullable=False, index=True)
+    is_read = Column(Boolean, default=True, nullable=False)
+    read_at = Column(DateTime, default=datetime.utcnow)

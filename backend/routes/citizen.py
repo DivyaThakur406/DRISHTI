@@ -355,6 +355,8 @@ def submit_citizen_incident(
         location=incident.location,
         latitude=incident.latitude or 0.0,
         longitude=incident.longitude or 0.0,
+        location_source=(incident.location_source or "manual").lower(),
+        location_accuracy_m=incident.location_accuracy_m,
         severity=computed_severity,
         priority=computed_priority,
         status="REPORTED",
@@ -389,6 +391,41 @@ def submit_citizen_incident(
     )
     db.commit()
     return new_inc
+
+
+@router.post("/incidents/{incident_id}/followup")
+def add_citizen_incident_followup(
+    incident_id: int,
+    notes: str = Query(..., min_length=2, max_length=1000),
+    photo_path: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Allow a citizen to append follow-up notes or photo evidence to their own incident."""
+    inc = db.query(Incident).filter(
+        Incident.id == incident_id,
+        Incident.reporter_user_id == current_user.id,
+    ).first()
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incident not found or not owned by your account.")
+
+    if photo_path:
+        inc.photo_path = photo_path
+        inc.evidence_count = (inc.evidence_count or 1) + 1
+    inc.updated_at = datetime.utcnow()
+    db.add(
+        IncidentAuditLog(
+            incident_id=inc.id,
+            action="CITIZEN_FOLLOWUP",
+            old_status=inc.status,
+            new_status=inc.status,
+            actor_name=f"Citizen #{current_user.id}",
+            notes=notes.strip() + (f" [Photo attached: {photo_path}]" if photo_path else ""),
+            timestamp=datetime.utcnow(),
+        )
+    )
+    db.commit()
+    return {"success": True, "incident_id": inc.id, "evidence_count": inc.evidence_count}
 
 
 @router.get("/my-incidents")

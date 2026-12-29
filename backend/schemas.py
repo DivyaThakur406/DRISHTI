@@ -62,6 +62,8 @@ class ResourceCreate(BaseModel):
     location: str
     latitude: float
     longitude: float
+    location_source: Optional[str] = "manual"
+    location_accuracy_m: Optional[float] = None
     total_capacity: int = 10
     available_capacity: Optional[int] = None
     status: str = "AVAILABLE"
@@ -93,6 +95,8 @@ class ResourceResponse(BaseModel):
     location: str
     latitude: float
     longitude: float
+    location_source: Optional[str] = "manual"
+    location_accuracy_m: Optional[float] = None
     total_capacity: int
     available_capacity: int
     status: str
@@ -122,6 +126,8 @@ class IncidentCreate(BaseModel):
     location: str
     latitude: Optional[float] = 0.0
     longitude: Optional[float] = 0.0
+    location_source: Optional[str] = "manual"
+    location_accuracy_m: Optional[float] = None
     severity: Optional[str] = "MODERATE"
     priority: Optional[str] = "Normal"
     affected_people: Optional[int] = 0
@@ -180,6 +186,8 @@ class IncidentResponse(BaseModel):
     location: str
     latitude: float
     longitude: float
+    location_source: Optional[str] = "manual"
+    location_accuracy_m: Optional[float] = None
     severity: str
     priority: str
     status: str
@@ -245,6 +253,8 @@ class EarlyWarningAlertResponse(BaseModel):
     location: str
     latitude: float
     longitude: float
+    location_source: Optional[str] = "manual"
+    location_accuracy_m: Optional[float] = None
     affected_population: int
     message: str
     target_audience: str
@@ -350,6 +360,8 @@ class SOSRequestResponse(BaseModel):
     location: str
     latitude: float
     longitude: float
+    location_source: Optional[str] = "manual"
+    location_accuracy_m: Optional[float] = None
     contact_phone: str
     status: str
     linked_incident_id: Optional[int] = None
@@ -389,6 +401,8 @@ class ResourceRequestResponse(BaseModel):
     location: str
     latitude: float
     longitude: float
+    location_source: Optional[str] = "manual"
+    location_accuracy_m: Optional[float] = None
     contact_phone: str
     details: str
     status: str

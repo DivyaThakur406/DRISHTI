@@ -118,6 +118,19 @@ def render_citizen_home() -> None:
             f"🚨 **ACTIVE {top.get('risk_level')} ALERT ({top.get('location')}):** {top.get('title')} — {top.get('message')}"
         )
 
+    # Plain-language regional ML risk summary for Citizen's saved hub
+    hub_region = saved_loc.split(",")[-1].strip() if "," in saved_loc else saved_loc
+    if hub_region in ("J&K", "Jammu & Kashmir"):
+        hub_region = "Jammu & Kashmir"
+    risk_summary = api_client.get_hub_risk_summary(hub_region)
+    if risk_summary and risk_summary.get("status") == "PREDICTED":
+        rl = risk_summary.get("risk_level", "MODERATE")
+        rscore = risk_summary.get("risk_score", 0)
+        st.info(
+            f"🤖 **Local Landslide Risk Estimate ({hub_region}):** `{rl}` ({rscore}/100) — "
+            f"{risk_summary.get('explanation', 'Monitor local weather advisories.')}"
+        )
+
     # Top KPI summary
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Active Alerts", len(alerts), f"{len(unread_alerts)} unread")
@@ -311,9 +324,39 @@ def render_citizen_report() -> None:
 
     loc_mode = st.radio(
         "Location Method",
-        ["Select Regional Hub / Preset", "Enter Custom Location & GPS Coordinates"],
+        [
+            "Select Regional Hub / Preset",
+            "Capture Browser / Device GPS",
+            "Enter Custom Location & GPS Coordinates",
+        ],
         horizontal=True,
     )
+
+    if loc_mode == "Capture Browser / Device GPS":
+        import streamlit.components.v1 as components
+        components.html(
+            """
+            <div style="background:#0f172a;border:1px solid #1e3a5f;border-radius:8px;padding:10px;color:#e2e8f0;font-family:sans-serif;font-size:13px;">
+              <button onclick="getLoc()" style="background:#0284c7;color:#fff;border:none;padding:6px 12px;border-radius:6px;cursor:pointer;font-weight:600;">
+                📍 Capture Live Device GPS
+              </button>
+              <span id="gps_out" style="margin-left:10px;color:#7dd3fc;">Click to read browser GPS (HTTPS/permission required).</span>
+              <script>
+              function getLoc(){
+                const out = document.getElementById('gps_out');
+                if(!navigator.geolocation){ out.innerText='Geolocation not supported by browser.'; return; }
+                out.innerText='Requesting GPS fix...';
+                navigator.geolocation.getCurrentPosition(
+                  p => { out.innerText = 'Lat: ' + p.coords.latitude.toFixed(5) + ', Lon: ' + p.coords.longitude.toFixed(5) + ' (Accuracy: ±' + Math.round(p.coords.accuracy) + ' m)'; },
+                  e => { out.innerText = 'GPS blocked/unavailable (' + e.message + '). Use manual coordinates below.'; },
+                  {enableHighAccuracy:true, timeout:8000}
+                );
+              }
+              </script>
+            </div>
+            """,
+            height=64,
+        )
 
     with st.form("citizen_report_form"):
         c1, c2 = st.columns(2)
@@ -334,15 +377,25 @@ def render_citizen_report() -> None:
 
         title = st.text_input("Short Incident Title", placeholder="Example: Flash flood blocking main highway")
 
+        accuracy_m = None
         if loc_mode == "Select Regional Hub / Preset":
             preset = st.selectbox("Select Location", list(LOCATION_PRESETS.keys()))
             location_str = preset
             lat, lon = LOCATION_PRESETS[preset]
+            location_source = "hub"
+        elif loc_mode == "Capture Browser / Device GPS":
+            location_str = st.text_input("Location / Landmark", value=saved_loc)
+            g1, g2, g3 = st.columns(3)
+            lat = g1.number_input("GPS Latitude", value=float(saved_lat), format="%.5f")
+            lon = g2.number_input("GPS Longitude", value=float(saved_lon), format="%.5f")
+            accuracy_m = g3.number_input("GPS Accuracy (m)", min_value=1.0, max_value=50000.0, value=25.0)
+            location_source = "gps"
         else:
             location_str = st.text_input("Location / Address / Landmark", value=saved_loc)
             g1, g2 = st.columns(2)
             lat = g1.number_input("GPS Latitude", value=float(saved_lat), format="%.5f")
             lon = g2.number_input("GPS Longitude", value=float(saved_lon), format="%.5f")
+            location_source = "manual"
 
         description = st.text_area(
             "Detailed Description",
@@ -369,6 +422,9 @@ def render_citizen_report() -> None:
                 st.error(f"Photo upload rejected: {up.get('error')}")
                 return
             photo_path = up.get("photo_path")
+            meta = up.get("metadata") or {}
+            if meta.get("spoofing_flag") == "NO_EXIF_REVIEW_REQUIRED":
+                st.info("ℹ️ Photo uploaded without camera EXIF metadata — flagged for responder review (never auto-verified).")
 
         with st.spinner("Submitting incident report to GEOSHIELD..."):
             res = api_client.submit_citizen_incident(
@@ -379,6 +435,8 @@ def render_citizen_report() -> None:
                     "location": location_str.strip(),
                     "latitude": float(lat),
                     "longitude": float(lon),
+                    "location_source": location_source,
+                    "location_accuracy_m": float(accuracy_m) if accuracy_m is not None else None,
                     "severity": severity,
                     "affected_people": int(affected_people),
                     "reporter_contact": contact.strip(),
@@ -534,6 +592,27 @@ def render_my_reports() -> None:
                 for log in logs:
                     ts = str(log.get("timestamp", ""))[:16].replace("T", " ")
                     st.caption(f"• `{ts}` — **{log.get('action')}**: {log.get('notes')}")
+
+            with st.form(f"followup_form_{rep.get('id')}"):
+                fu_note = st.text_input("Add Follow-up Update / Field Note", key=f"fu_note_{rep.get('id')}")
+                fu_photo = st.file_uploader("Attach Follow-up Photo (optional)", type=["jpg", "jpeg", "png", "webp"], key=f"fu_photo_{rep.get('id')}")
+                if st.form_submit_button("Submit Follow-up"):
+                    if not fu_note.strip():
+                        st.error("Please enter a follow-up note.")
+                    else:
+                        fu_path = None
+                        if fu_photo is not None:
+                            up = api_client.upload_citizen_evidence(fu_photo.name, fu_photo.getvalue(), fu_photo.type or "image/jpeg")
+                            if not up.get("success"):
+                                st.error(up.get("error", "Photo rejected."))
+                                st.stop()
+                            fu_path = up.get("photo_path")
+                        fu_res = api_client.add_citizen_incident_followup(rep["id"], fu_note.strip(), photo_path=fu_path)
+                        if fu_res.get("success"):
+                            st.success("Follow-up recorded!")
+                            st.rerun()
+                        else:
+                            st.error(fu_res.get("error", "Failed to add follow-up."))
 
 
 # ============================================================

@@ -57,6 +57,8 @@ class Incident(Base):
     location = Column(String(100), nullable=False)
     latitude = Column(Float, default=0.0)
     longitude = Column(Float, default=0.0)
+    location_source = Column(String(20), default="manual")  # gps, hub, manual
+    location_accuracy_m = Column(Float, nullable=True)
     severity = Column(String(30), default="MODERATE")  # LOW, MODERATE, HIGH, CRITICAL
     priority = Column(String(30), default="Normal")    # Routine, Normal, High, Immediate
     # Complete Lifecycle status:
@@ -117,6 +119,8 @@ class EarlyWarningAlert(Base):
     location = Column(String(100), nullable=False)
     latitude = Column(Float, default=0.0)
     longitude = Column(Float, default=0.0)
+    location_source = Column(String(20), default="manual")  # gps, hub, manual
+    location_accuracy_m = Column(Float, nullable=True)
     affected_population = Column(Integer, default=0)
     message = Column(Text, nullable=False)
     target_audience = Column(String(100), default="Emergency Responders")

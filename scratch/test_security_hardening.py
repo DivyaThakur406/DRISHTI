@@ -141,11 +141,13 @@ class TestSecurityHardening(unittest.TestCase):
                 migrate_add_reporter_user_id,
                 migrate_add_verification_metadata,
                 migrate_add_user_approval_fields,
+                migrate_add_live_location_metadata,
             )
             migrated = migrate_add_must_change_password(copy_engine)
             migrate_add_user_approval_fields(copy_engine)
             migrate_add_reporter_user_id(copy_engine)
             migrate_add_verification_metadata(copy_engine)
+            migrate_add_live_location_metadata(copy_engine)
             self.assertTrue(migrated)
             cols = {c["name"] for c in inspect(copy_engine).get_columns("users")}
             self.assertIn("must_change_password", cols)

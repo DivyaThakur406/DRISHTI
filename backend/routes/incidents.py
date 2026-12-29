@@ -53,6 +53,8 @@ def create_incident(
         location=incident.location,
         latitude=incident.latitude or 0.0,
         longitude=incident.longitude or 0.0,
+        location_source=(incident.location_source or "manual").lower(),
+        location_accuracy_m=incident.location_accuracy_m,
         severity=computed_severity,
         priority=computed_priority,
         status="REPORTED",

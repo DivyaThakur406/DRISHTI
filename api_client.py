@@ -1337,6 +1337,26 @@ class DrishtiClient:
         resp = self._request("POST", "/citizen/incidents", json=incident_data, headers=self._auth_headers())
         return self._parse_api_response(resp, "Unable to submit incident report.")
 
+    def add_citizen_incident_followup(
+        self, incident_id: int, notes: str, photo_path: Optional[str] = None
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"notes": notes}
+        if photo_path:
+            params["photo_path"] = photo_path
+        resp = self._request(
+            "POST",
+            f"/citizen/incidents/{incident_id}/followup",
+            params=params,
+            headers=self._auth_headers(),
+        )
+        return self._parse_api_response(resp, "Unable to add follow-up update.")
+
+    def get_hub_risk_summary(self, region: str) -> Optional[Dict[str, Any]]:
+        resp = self._request("GET", f"/environmental/predict/{region}")
+        if resp is not None and resp.status_code == 200:
+            return resp.json()
+        return None
+
     def get_my_incidents(self) -> List[Dict[str, Any]]:
         resp = self._request("GET", "/citizen/my-incidents", headers=self._auth_headers())
         if resp is not None and resp.status_code == 200:

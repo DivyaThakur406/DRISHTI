@@ -84,6 +84,25 @@ def migrate_add_user_approval_fields(target_engine=None) -> bool:
     return ran
 
 
+def migrate_add_live_location_metadata(target_engine=None) -> bool:
+    """Safely add location_source and location_accuracy_m columns to incidents table if absent."""
+    eng = target_engine or engine
+    inspector = inspect(eng)
+    if "incidents" not in inspector.get_table_names():
+        return False
+
+    columns = {col["name"] for col in inspector.get_columns("incidents")}
+    ran = False
+    with eng.begin() as conn:
+        if "location_source" not in columns:
+            conn.execute(text("ALTER TABLE incidents ADD COLUMN location_source VARCHAR(20) DEFAULT 'manual'"))
+            ran = True
+        if "location_accuracy_m" not in columns:
+            conn.execute(text("ALTER TABLE incidents ADD COLUMN location_accuracy_m FLOAT"))
+            ran = True
+    return ran
+
+
 def run_migrations(target_engine=None) -> list[str]:
     """Ensure all SQLAlchemy model tables exist and run safe idempotent migrations."""
     from .database import Base
@@ -95,6 +114,7 @@ def run_migrations(target_engine=None) -> list[str]:
     migrate_add_user_approval_fields(eng)
     migrate_add_reporter_user_id(eng)
     migrate_add_verification_metadata(eng)
+    migrate_add_live_location_metadata(eng)
     return inspect(eng).get_table_names()
 
 

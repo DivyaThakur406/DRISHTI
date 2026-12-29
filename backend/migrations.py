@@ -63,6 +63,27 @@ def migrate_add_verification_metadata(target_engine=None) -> bool:
     return ran
 
 
+def migrate_add_user_approval_fields(target_engine=None) -> bool:
+    """Safely add duty_id and approval_status columns to users table if absent."""
+    eng = target_engine or engine
+    inspector = inspect(eng)
+    if "users" not in inspector.get_table_names():
+        return False
+
+    columns = {col["name"] for col in inspector.get_columns("users")}
+    ran = False
+    with eng.begin() as conn:
+        if "duty_id" not in columns:
+            conn.execute(text("ALTER TABLE users ADD COLUMN duty_id VARCHAR(60) DEFAULT ''"))
+            ran = True
+        if "approval_status" not in columns:
+            conn.execute(
+                text("ALTER TABLE users ADD COLUMN approval_status VARCHAR(30) NOT NULL DEFAULT 'APPROVED'")
+            )
+            ran = True
+    return ran
+
+
 def run_migrations(target_engine=None) -> list[str]:
     """Ensure all SQLAlchemy model tables exist and run safe idempotent migrations."""
     from .database import Base
@@ -71,6 +92,7 @@ def run_migrations(target_engine=None) -> list[str]:
     eng = target_engine or engine
     Base.metadata.create_all(bind=eng)
     migrate_add_must_change_password(eng)
+    migrate_add_user_approval_fields(eng)
     migrate_add_reporter_user_id(eng)
     migrate_add_verification_metadata(eng)
     return inspect(eng).get_table_names()

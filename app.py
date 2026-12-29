@@ -1088,7 +1088,7 @@ def login_page():
                 key="login_pwd_input"
             )
 
-        st.checkbox("Maintain workstation session (24h token)", value=True, key="chk_rem_me")
+        st.checkbox("Maintain workstation session (24h token)", value=False, key="chk_rem_me")
         st.write("")
 
         if st.button("🛡️  ENTER GEOSHIELD", use_container_width=True, type="primary"):
@@ -1116,35 +1116,73 @@ def login_page():
                     st.error(auth_res.get("error", "Authentication failed. Please verify your credentials."))
 
     with tab_register:
-        st.markdown("#### 🆕 Citizen Observer Registration")
-        st.caption("Register a Citizen account for disaster alerts, risk monitoring, and emergency reporting.")
-        with st.form("citizen_register_form"):
+        st.markdown("#### 🆕 Account Registration")
+        st.caption(
+            "Citizens gain immediate access. Emergency Responders require Organization + Duty ID "
+            "and Administrator approval; Administrators require a valid Invite Token or Administrator approval."
+        )
+        reg_role = st.selectbox(
+            "Select Account Role",
+            ["Citizen", "Emergency Responder", "Administrator"],
+            key="reg_role_select"
+        )
+        with st.form("role_register_form"):
             reg_u = st.text_input("Choose Username", placeholder="Min 3 characters")
             reg_name = st.text_input("Full Name", placeholder="Your full name")
             reg_email = st.text_input("Email Address", placeholder="name@example.com")
-            reg_org = st.text_input("Community / District", value="Community Observer Network")
-            reg_p = st.text_input("Password", type="password", placeholder="Min 8 chars with letter & number")
+            reg_org = st.text_input(
+                "Organization / Agency / District",
+                value="Community Observer Network" if reg_role == "Citizen" else "",
+                placeholder="e.g. NDRF / SDRF / District EOC"
+            )
+            reg_duty_id = ""
+            reg_invite = ""
+            if reg_role == "Emergency Responder":
+                reg_duty_id = st.text_input("Official Duty / Badge ID", placeholder="e.g. NDRF-NER-402")
+            elif reg_role == "Administrator":
+                reg_invite = st.text_input(
+                    "Administrator Invite Token (optional — leave blank for Approval Hold)",
+                    type="password"
+                )
+            pwd_hint = (
+                "Min 8 chars with letter & number"
+                if reg_role == "Citizen"
+                else "Min 12 chars: upper, lower, digit & symbol"
+            )
+            reg_p = st.text_input("Password", type="password", placeholder=pwd_hint)
             reg_p2 = st.text_input("Confirm Password", type="password")
-            reg_btn = st.form_submit_button("Create Citizen Account", type="primary", use_container_width=True)
+            reg_btn = st.form_submit_button(f"Register as {reg_role}", type="primary", use_container_width=True)
             if reg_btn:
-                pwd_err = _validate_client_password(reg_p, "Citizen")
+                pwd_err = _validate_client_password(reg_p, reg_role)
                 if len(reg_u.strip()) < 3:
                     st.error("Username must be at least 3 characters.")
                 elif pwd_err:
                     st.error(pwd_err)
                 elif reg_p != reg_p2:
                     st.error("Passwords do not match.")
+                elif reg_role == "Emergency Responder" and (not reg_org.strip() or not reg_duty_id.strip()):
+                    st.error("Emergency Responder registration requires Organization/Agency and Duty ID.")
                 else:
-                    with st.spinner("Creating Citizen account..."):
-                        reg_res = api_client.register_citizen({
+                    with st.spinner(f"Submitting {reg_role} registration..."):
+                        reg_res = api_client.register_account({
                             "username": reg_u.strip(),
                             "password": reg_p,
+                            "role": reg_role,
                             "full_name": reg_name.strip() or reg_u.strip(),
                             "email": reg_email.strip(),
                             "organization": reg_org.strip(),
+                            "duty_id": reg_duty_id.strip(),
+                            "invite_token": reg_invite.strip(),
                         })
                     if reg_res.get("success"):
-                        st.success(f"✓ Citizen account '{reg_u.strip().lower()}' created! Switch to Secure Terminal Access to sign in.")
+                        u_obj = reg_res.get("user", {})
+                        if u_obj.get("approval_status") == "PENDING_APPROVAL":
+                            st.info(
+                                f"⏳ {reg_role} request for '{reg_u.strip().lower()}' submitted in **Pending Approval** state. "
+                                "An Administrator must approve it before sign-in."
+                            )
+                        else:
+                            st.success(f"✓ {reg_role} account '{reg_u.strip().lower()}' created! Switch to Secure Terminal Access to sign in.")
                     else:
                         st.error(reg_res.get("error", "Registration failed."))
 
@@ -3329,6 +3367,16 @@ def incident_verification():
             st.markdown(f"**Primary Detected Hazard:** `{vision_result.get('primary_hazard')}`")
             st.markdown(f"**Detection Confidence:** `{vision_result.get('primary_confidence')}%`")
             st.markdown(f"**Engine Active:** `{vision_result.get('vision_engine')}`")
+            try:
+                from PIL import Image as _PILImage
+                with _PILImage.open(photo_file) as _im:
+                    _exif = _im.getexif() if hasattr(_im, "getexif") else None
+                    if _exif and len(_exif) > 0:
+                        st.success(f"📷 Camera EXIF metadata present ({len(_exif)} tags).")
+                    else:
+                        st.warning("⚠️ Anti-Spoofing Flag: No camera EXIF metadata found (possible screenshot or web-downloaded image — verify carefully).")
+            except Exception:
+                pass
             if vision_result.get("detected_objects"):
                 st.dataframe(pd.DataFrame(vision_result["detected_objects"])[["label", "confidence", "hazard_type"]], hide_index=True, use_container_width=True)
     else:
@@ -4947,6 +4995,30 @@ def admin_governance_panel():
         if not users:
             st.info("No users returned (verify Administrator session).")
         else:
+            pending_users = [u for u in users if u.get("approval_status") == "PENDING_APPROVAL"]
+            if pending_users:
+                st.warning(f"⏳ **{len(pending_users)} Privileged Account Request(s) Pending Approval**")
+                for pu in pending_users:
+                    pc1, pc2, pc3 = st.columns([3, 1, 1])
+                    pc1.markdown(
+                        f"**{pu.get('username')}** ({pu.get('role')}) — Org: `{pu.get('organization') or 'N/A'}` | Duty ID: `{pu.get('duty_id') or 'N/A'}`"
+                    )
+                    if pc2.button("✓ Approve", key=f"approve_u_{pu['id']}", type="primary"):
+                        res = api_client.toggle_user_status(pu["id"], True, token=token, approval_status="APPROVED")
+                        if res.get("success"):
+                            st.success(f"Approved '{pu['username']}'.")
+                            st.rerun()
+                        else:
+                            st.error(res.get("error", "Failed to approve."))
+                    if pc3.button("✕ Reject", key=f"reject_u_{pu['id']}"):
+                        res = api_client.toggle_user_status(pu["id"], False, token=token, approval_status="REJECTED")
+                        if res.get("success"):
+                            st.warning(f"Rejected '{pu['username']}'.")
+                            st.rerun()
+                        else:
+                            st.error(res.get("error", "Failed to reject."))
+                st.divider()
+
             df_u = pd.DataFrame([
                 {
                     "ID": u.get("id"),
@@ -4954,6 +5026,8 @@ def admin_governance_panel():
                     "Role": u.get("role"),
                     "Full Name": u.get("full_name"),
                     "Organization": u.get("organization"),
+                    "Duty ID": u.get("duty_id", ""),
+                    "Approval": u.get("approval_status", "APPROVED"),
                     "Active": u.get("is_active"),
                     "Must Change Password": u.get("must_change_password", False),
                 }

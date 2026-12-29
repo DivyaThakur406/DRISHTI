@@ -137,8 +137,13 @@ class TestSecurityHardening(unittest.TestCase):
                 rollback_must_change_password(copy_engine)
 
             # Migrate
-            from backend.migrations import migrate_add_reporter_user_id, migrate_add_verification_metadata
+            from backend.migrations import (
+                migrate_add_reporter_user_id,
+                migrate_add_verification_metadata,
+                migrate_add_user_approval_fields,
+            )
             migrated = migrate_add_must_change_password(copy_engine)
+            migrate_add_user_approval_fields(copy_engine)
             migrate_add_reporter_user_id(copy_engine)
             migrate_add_verification_metadata(copy_engine)
             self.assertTrue(migrated)
@@ -213,14 +218,53 @@ class TestSecurityHardening(unittest.TestCase):
         )
         admin_auth = f"Bearer {tok_resp.access_token}"
 
-        # 2. Unauthenticated cannot register Administrator or Emergency Responder
+        # 2. Unauthenticated privileged registration enters PENDING_APPROVAL (no instant elevation)
+        pending_admin_req = auth_routes.register(
+            UserCreate(username="rogue_admin_req", password="RogueUser#2026!", role="Administrator"),
+            authorization=None,
+            db=self.db,
+        )
+        self.assertEqual(pending_admin_req.approval_status, "PENDING_APPROVAL")
+        self.assertFalse(pending_admin_req.is_active)
+
+        with self.assertRaises(HTTPException) as ctx:
+            auth_routes.login(UserLogin(username="rogue_admin_req", password="RogueUser#2026!"), db=self.db)
+        self.assertEqual(ctx.exception.status_code, 403)
+
+        # Emergency Responder self-registration requires org + duty_id and enters PENDING_APPROVAL
         with self.assertRaises(HTTPException) as ctx:
             auth_routes.register(
-                UserCreate(username="rogue", password="RogueUser#2026!", role="Administrator"),
+                UserCreate(username="bad_resp", password="Responder#2026!", role="Emergency Responder"),
                 authorization=None,
                 db=self.db,
             )
-        self.assertEqual(ctx.exception.status_code, 401)
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        pending_resp_req = auth_routes.register(
+            UserCreate(
+                username="pending_resp",
+                password="Responder#2026!",
+                role="Emergency Responder",
+                organization="NDRF",
+                duty_id="NDRF-007",
+            ),
+            authorization=None,
+            db=self.db,
+        )
+        self.assertEqual(pending_resp_req.approval_status, "PENDING_APPROVAL")
+        self.assertFalse(pending_resp_req.is_active)
+
+        # Admin approves pending responder, enabling login
+        approved_resp = auth_routes.update_user_status(
+            user_id=pending_resp_req.id,
+            is_active=True,
+            approval_status="APPROVED",
+            db=self.db,
+            current_user=admin_user,
+        )
+        self.assertEqual(approved_resp.approval_status, "APPROVED")
+        self.assertTrue(approved_resp.is_active)
+        auth_routes.login(UserLogin(username="pending_resp", password="Responder#2026!"), db=self.db)
 
         # Admin can register Emergency Responder
         resp_user = auth_routes.register(

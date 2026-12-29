@@ -1,3 +1,5 @@
+import hmac
+import os
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Header
 from sqlalchemy.orm import Session
@@ -146,24 +148,49 @@ def register(
             detail=f"Invalid role. Must be one of: {', '.join(valid_roles)}"
         )
 
-    # Privileged roles can only be provisioned by an authenticated Administrator
-    if user_in.role in ("Administrator", "Emergency Responder"):
-        _, actor = _extract_token_and_user(authorization, db)
-        if actor.must_change_password:
-            raise HTTPException(
-                status_code=403,
-                detail="Password change required before provisioning privileged accounts."
-            )
-        if actor.role != "Administrator":
-            raise HTTPException(
-                status_code=403,
-                detail="Only an Administrator can register Administrator or Emergency Responder accounts."
-            )
-
     try:
         validate_password_strength(user_in.password, role=user_in.role, username=clean_username)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    is_active = True
+    approval_status = "APPROVED"
+
+    # Privileged roles: either provisioned by an authenticated Administrator,
+    # gated by a valid ADMIN_INVITE_TOKEN (for Administrator), or placed in PENDING_APPROVAL.
+    if user_in.role in ("Administrator", "Emergency Responder"):
+        actor = None
+        if authorization and authorization.startswith("Bearer "):
+            _, actor = _extract_token_and_user(authorization, db)
+            if actor.must_change_password:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Password change required before provisioning privileged accounts."
+                )
+            if actor.role != "Administrator":
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only an Administrator can directly provision privileged accounts."
+                )
+
+        if actor is None:
+            if user_in.role == "Emergency Responder":
+                if not (user_in.organization or "").strip() or not (user_in.duty_id or "").strip():
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Emergency Responder registration requires both Organization/Agency and Duty ID."
+                    )
+                is_active = False
+                approval_status = "PENDING_APPROVAL"
+            elif user_in.role == "Administrator":
+                expected_invite = os.getenv("ADMIN_INVITE_TOKEN", "").strip()
+                provided_invite = (user_in.invite_token or "").strip()
+                if expected_invite and provided_invite and hmac.compare_digest(expected_invite, provided_invite):
+                    is_active = True
+                    approval_status = "APPROVED"
+                else:
+                    is_active = False
+                    approval_status = "PENDING_APPROVAL"
 
     new_user = User(
         username=clean_username,
@@ -172,7 +199,9 @@ def register(
         full_name=user_in.full_name or user_in.username,
         email=user_in.email or "",
         organization=user_in.organization or "",
-        is_active=True,
+        duty_id=(user_in.duty_id or "").strip(),
+        approval_status=approval_status,
+        is_active=is_active,
         must_change_password=False
     )
     db.add(new_user)
@@ -202,6 +231,16 @@ def login(credentials: UserLogin, db: Session = Depends(get_db)):
             detail=f"Invalid credentials. ({remaining_attempts} attempts remaining before temporary lockout)."
         )
 
+    if getattr(user, "approval_status", "APPROVED") == "PENDING_APPROVAL":
+        raise HTTPException(
+            status_code=403,
+            detail="Your account is pending Administrator approval."
+        )
+    if getattr(user, "approval_status", "APPROVED") == "REJECTED":
+        raise HTTPException(
+            status_code=403,
+            detail="Your registration request was declined by an Administrator."
+        )
     if not user.is_active:
         raise HTTPException(
             status_code=403,
@@ -332,16 +371,21 @@ def list_users(
 def update_user_status(
     user_id: int,
     is_active: bool,
+    approval_status: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(["Administrator"]))
 ):
-    """Activate or deactivate a user account (Administrator only)."""
+    """Activate, deactivate, approve, or reject a user account (Administrator only)."""
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     if user.id == current_user.id and not is_active:
         raise HTTPException(status_code=400, detail="Cannot deactivate your own active administrator account.")
     user.is_active = is_active
+    if approval_status and approval_status.upper() in ("APPROVED", "PENDING_APPROVAL", "REJECTED"):
+        user.approval_status = approval_status.upper()
+    elif is_active and getattr(user, "approval_status", "") == "PENDING_APPROVAL":
+        user.approval_status = "APPROVED"
     db.commit()
     db.refresh(user)
     return user

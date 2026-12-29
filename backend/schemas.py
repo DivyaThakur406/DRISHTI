@@ -13,6 +13,8 @@ class UserCreate(BaseModel):
     full_name: Optional[str] = ""
     email: Optional[str] = ""
     organization: Optional[str] = ""
+    duty_id: Optional[str] = ""
+    invite_token: Optional[str] = ""
 
 
 class UserLogin(BaseModel):
@@ -33,6 +35,8 @@ class UserResponse(BaseModel):
     full_name: str
     email: str
     organization: str
+    duty_id: str = ""
+    approval_status: str = "APPROVED"
     is_active: bool
     must_change_password: bool = False
     created_at: datetime

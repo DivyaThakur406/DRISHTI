@@ -296,6 +296,9 @@ async def upload_citizen_evidence(
     try:
         img = Image.open(io.BytesIO(raw_bytes))
         fmt = (img.format or "").upper()
+        exif_raw = img.getexif() if hasattr(img, "getexif") else None
+        has_exif = bool(exif_raw and len(exif_raw) > 0)
+        has_gps = bool(exif_raw and 34853 in exif_raw)
         img.verify()
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid or corrupted image file.")
@@ -309,7 +312,17 @@ async def upload_citizen_evidence(
     with open(dest, "wb") as f:
         f.write(raw_bytes)
 
-    return {"success": True, "photo_path": f"uploads/{safe_name}", "size_bytes": len(raw_bytes)}
+    return {
+        "success": True,
+        "photo_path": f"uploads/{safe_name}",
+        "size_bytes": len(raw_bytes),
+        "metadata": {
+            "format": fmt,
+            "has_exif": has_exif,
+            "has_gps_exif": has_gps,
+            "spoofing_flag": "VERIFIED_CAMERA_EXIF" if has_exif else "NO_EXIF_REVIEW_REQUIRED",
+        },
+    }
 
 
 # -------------------------------------------------------------

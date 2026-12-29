@@ -15,6 +15,8 @@ class User(Base):
     full_name = Column(String(100), default="")
     email = Column(String(100), default="")
     organization = Column(String(100), default="")
+    duty_id = Column(String(60), default="")
+    approval_status = Column(String(30), default="APPROVED", nullable=False)  # APPROVED, PENDING_APPROVAL, REJECTED
     is_active = Column(Boolean, default=True)
     must_change_password = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)

@@ -338,14 +338,15 @@ class DrishtiClient:
         finally:
             db.close()
 
-    def register_citizen(self, user_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Public self-registration for Citizen accounts."""
-        payload = {**user_data, "role": "Citizen"}
+    def register_account(self, user_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Register Citizen (immediate) or Responder/Administrator (gated/pending approval)."""
+        role = user_data.get("role", "Citizen")
+        payload = {**user_data, "role": role}
         try:
             resp = requests.post(f"{self.backend_url}/auth/register", json=payload, timeout=self._http_timeout())
             if resp.status_code == 200:
                 return {"success": True, "user": resp.json()}
-            if resp.status_code in (400, 403):
+            if resp.status_code in (400, 403, 422):
                 return {"success": False, "error": resp.json().get("detail", "Registration failed.")}
         except Exception:
             pass
@@ -361,26 +362,52 @@ class DrishtiClient:
             if db.query(User).filter(User.username == uname).first():
                 return {"success": False, "error": "Username is already registered."}
             try:
-                validate_password_strength(pwd, role="Citizen", username=uname)
+                validate_password_strength(pwd, role=role, username=uname)
             except ValueError as e:
                 return {"success": False, "error": str(e)}
+
+            is_active = True
+            approval_status = "APPROVED"
+            if role == "Emergency Responder":
+                if not (user_data.get("organization") or "").strip() or not (user_data.get("duty_id") or "").strip():
+                    return {"success": False, "error": "Emergency Responder registration requires Organization and Duty ID."}
+                is_active = False
+                approval_status = "PENDING_APPROVAL"
+            elif role == "Administrator":
+                is_active = False
+                approval_status = "PENDING_APPROVAL"
 
             new_u = User(
                 username=uname,
                 password_hash=hash_password(pwd),
-                role="Citizen",
+                role=role,
                 full_name=user_data.get("full_name") or uname,
                 email=user_data.get("email") or "",
                 organization=user_data.get("organization") or "Community Observer Network",
-                is_active=True,
+                duty_id=(user_data.get("duty_id") or "").strip(),
+                approval_status=approval_status,
+                is_active=is_active,
                 must_change_password=False
             )
             db.add(new_u)
             db.commit()
             db.refresh(new_u)
-            return {"success": True, "user": {"id": new_u.id, "username": new_u.username, "role": new_u.role}}
+            return {
+                "success": True,
+                "user": {
+                    "id": new_u.id,
+                    "username": new_u.username,
+                    "role": new_u.role,
+                    "approval_status": new_u.approval_status,
+                    "is_active": new_u.is_active,
+                }
+            }
         finally:
             db.close()
+
+    def register_citizen(self, user_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Public self-registration for Citizen accounts."""
+        return self.register_account({**user_data, "role": "Citizen"})
 
     def check_setup_status(self) -> Dict[str, Any]:
         """Check if an administrator account is initialized."""
@@ -614,12 +641,21 @@ class DrishtiClient:
         finally:
             db.close()
 
-    def toggle_user_status(self, user_id: int, is_active: bool, token: Optional[str] = None) -> Dict[str, Any]:
-        """Activate or deactivate a user account (Administrator only)."""
+    def toggle_user_status(
+        self,
+        user_id: int,
+        is_active: bool,
+        token: Optional[str] = None,
+        approval_status: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Activate, deactivate, approve, or reject a user account (Administrator only)."""
         try:
+            params: Dict[str, Any] = {"is_active": is_active}
+            if approval_status:
+                params["approval_status"] = approval_status
             resp = requests.patch(
                 f"{self.backend_url}/auth/users/{user_id}/status",
-                params={"is_active": is_active},
+                params=params,
                 headers=self._auth_headers(token),
                 timeout=self._http_timeout()
             )
@@ -643,8 +679,12 @@ class DrishtiClient:
             if target.id == actor.id and not is_active:
                 return {"success": False, "error": "Cannot deactivate your own active administrator account."}
             target.is_active = is_active
+            if approval_status and approval_status.upper() in ("APPROVED", "PENDING_APPROVAL", "REJECTED"):
+                target.approval_status = approval_status.upper()
+            elif is_active and getattr(target, "approval_status", "") == "PENDING_APPROVAL":
+                target.approval_status = "APPROVED"
             db.commit()
-            return {"success": True, "id": target.id, "is_active": target.is_active}
+            return {"success": True, "id": target.id, "is_active": target.is_active, "approval_status": target.approval_status}
         finally:
             db.close()
 
